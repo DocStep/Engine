@@ -11,6 +11,7 @@ public static class Gizmos {
     static Gizmos () {
         //Renderer.Instance.de_GizmosDraw += DrawGizmos;
         GL = Renderer.GL;
+        _gizmo_Selected = new GizmoSelected();
 
         _sh_Outline = new Shader("src/Shaders/Gizmos/Outline_Vertex.shader", 
             "src/Shaders/Gizmos/Outline_Fragment.shader", "Outline", isLit: false);
@@ -86,7 +87,6 @@ public static class Gizmos {
         _mat_GizmoSun.SetFloat(uAlpha, 0.5f);
 
         _mesh_CubeWireframe = new Mesh(Cube.GenerateWireframe());
-        _mesh_CubeSolid = new Mesh(Cube.Generate());
         _mesh_SphereWireframe = new Mesh(Sphere.GenerateWireframe());
         _mesh_CapsuleWireframe = new Mesh(Capsule.GenerateWireframe());
 
@@ -94,22 +94,16 @@ public static class Gizmos {
             divisions: (int)(Constants._gridScale*Constants._gridDivisionScale)));
         _mesh_PlaneWireframe = new Mesh(Engine.Graphics.Plane.GenerateWireframe());
 
-        _mesh_Line = new Mesh(Line.GenerateWireframe());
+        _mesh_Line = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Line.obj"))!;
         _mesh_AxesWireframe = new Mesh(Axes.GenerateWireframe());
-        List<Vertex> circleVertices = new List<Vertex>();
-        List<uint> circleIndices = new List<uint>();
-        Engine.Utils.AppendCircle(circleVertices, circleIndices, Vector3.Zero, 1f, 64, Engine.Axis.XY);
-        _mesh_GizmoCircle = new Mesh(new MeshData(circleVertices.ToArray(), circleIndices.ToArray(), PrimitiveType.Lines));
-        _mesh_Arrow3D = new Mesh(Arrow.Generate(length: 1f, shaftWidth: 0.01f, headLength: 0.2f, headWidth: 0.1f));
-        _mesh_ArrowWireframe = new Mesh(Arrow.GenerateWireframe(length: 1f, shaftWidth: 0.01f, headLength: 0.2f, headWidth: 0.1f));
-
-        _gizmo_Selected = new GizmoSelected();
+        _mesh_GizmoCircle = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Circle.obj"))!;
+        _mesh_Arrow3D = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Arrow3D.fbx"))!;
+        _mesh_Arrow3DHead = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Arrow3DHead.fbx"))!;
     }
 
     static GL GL = null!;
 
     public readonly static Mesh _mesh_CubeWireframe = null!;
-    public readonly static Mesh _mesh_CubeSolid = null!;
     public readonly static Mesh _mesh_SphereWireframe = null!;
     public readonly static Mesh _mesh_CapsuleWireframe = null!;
 
@@ -119,7 +113,7 @@ public static class Gizmos {
     public readonly static Mesh _mesh_PlaneWireframe = null!;
     public readonly static Mesh _mesh_AxesWireframe = null!;
     public readonly static Mesh _mesh_Arrow3D = null!;
-    public readonly static Mesh _mesh_ArrowWireframe = null!;
+    public readonly static Mesh _mesh_Arrow3DHead = null!;
 
     public readonly static Shader _sh_GizmoGrid = null!;
     public readonly static Shader _sh_GizmoAxis = null!;
@@ -297,7 +291,7 @@ public static class Gizmos {
         for (int s = 0; s < Lighting.SunLights.Count; s++) {
             SunLight sun = Lighting.SunLights[s];
 
-            Mesh mesh = Constants._drawArrowAsMesh ? _mesh_Arrow3D : _mesh_ArrowWireframe;
+            Mesh mesh = _mesh_Arrow3D;
             Material material = _mat_GizmoSun;
             Shader shader = material.shader;
             shader.Use();
@@ -307,33 +301,26 @@ public static class Gizmos {
             Matrix4x4 model = Mathf.QuaternionToMatrix(sun.Rotation)*Matrix4x4.CreateTranslation(sun.Position);
             shader.SetMatrix4x4(uModel, model);
             shader.SetVector3(uColor, sun.Color);
-            mesh.Draw(Constants._drawArrowAsMesh ? PrimitiveType.Triangles : PrimitiveType.Lines);
+            mesh.Draw(PrimitiveType.Triangles);
         }
     }
 
 
     internal static void Dispose () {
         _mesh_CubeWireframe.Dispose();
-        _mesh_CubeSolid.Dispose();
         _mesh_SphereWireframe.Dispose();
         _mesh_CapsuleWireframe.Dispose();
 
         _mesh_GridWireframe.Dispose();
         _mesh_PlaneWireframe.Dispose();
         _mesh_AxesWireframe.Dispose();
+
         _mesh_GizmoCircle.Dispose();
         _mesh_Arrow3D.Dispose();
-        _mesh_ArrowWireframe.Dispose();
 
         _sh_GizmoGrid.Dispose();
         _sh_GizmoAxis.Dispose();
         _sh_Outline.Dispose();
-
-        //_mat_GizmoGrid.Dispose();
-        //_mat_Axes.Dispose();
-        //_mat_GizmoAxes.Dispose();
-        //_mat_GizmosG.Dispose();
-        //_mat_GizmoSun.Dispose();
     }
 
 }

@@ -11,11 +11,10 @@ public class GizmoSelected : IDisposable {
     public GizmoSelected () {
         GL = Renderer.GL;
         RectDebugOutline = new UI.RectGizmo();
-        _sh_Outline = Gizmos._sh_Outline;
     }
 
     GL GL = null!;
-    Shader _sh_Outline = null!;
+    Shader shader = null!;
 
     public GameObject? go_selected = null;
     //public MeshComponent? selectedMeshComp { get; private set; } = null;
@@ -34,9 +33,12 @@ public class GizmoSelected : IDisposable {
         || selectedScaleOverMode != SelectedScaleGizmoMode.None;
 
     private const float _squareSize = 0.04f;
-    private const float _axisLength = 0.15f;
+    private const float _axisLength = 0.2f;
+    private const float _arrowHeadSize = 0.2f;
     private const float _axisRadius = 0.02f;
     private const float _outlineWidth = 0.2f;
+    private const float _alpha = 0.8f;
+    private const float _alphaPlanes = 0.5f;
 
     public Vector3 selectedDragPos;
     public Quaternion selectedDragRot;
@@ -77,6 +79,7 @@ public class GizmoSelected : IDisposable {
         if (Renderer.Instance.Camera is null) return;
         if (go_selected is null) return;
 
+        shader = AssetsEngine._sh_Unlit;
         Transform tr_obj = go_selected.Transform;
         Matrix4x4.Invert(Renderer.Instance.m4x4_View, out Matrix4x4 invView);
         Vector3 camPos = invView.Translation;
@@ -247,11 +250,11 @@ public class GizmoSelected : IDisposable {
                 break;
             case SelectedGizmoMode.Rotation:
                 selectedPositionOverMode = SelectedPositionGizmoMode.None;
-                UpdateRotationGizmo(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
+                UpdateGizmoRotation(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
                 break;
             case SelectedGizmoMode.Scale:
                 selectedPositionOverMode = SelectedPositionGizmoMode.None;
-                UpdateScaleGizmo(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
+                UpdateGizmoScale(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
                 break;
         }
 
@@ -313,11 +316,10 @@ public class GizmoSelected : IDisposable {
         Renderer.GL.Disable(EnableCap.DepthTest);
         Renderer.GL.Disable(EnableCap.CullFace);
 
-        Shader _sh_Unlit = AssetsEngine._sh_Unlit;
-        _sh_Unlit.Use();
-        _sh_Unlit.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
-        _sh_Unlit.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
-        _sh_Unlit.SetVector3(uViewPos, Renderer.Instance.Camera.CameraPos);
+        shader.Use();
+        shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+        shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+        shader.SetVector3(uViewPos, Renderer.Instance.Camera.CameraPos);
 
         DrawOutline();
         GL.Disable(EnableCap.DepthTest);
@@ -325,13 +327,13 @@ public class GizmoSelected : IDisposable {
         try {
             switch (selectedGizmoMode) {
                 case SelectedGizmoMode.Position:
-                    DrawGizmo();
+                    DrawGizmoPosition();
                     break;
                 case SelectedGizmoMode.Rotation:
-                    DrawRotationGizmo(_objPos, _dist);
+                    DrawGizmoRotation(_objPos, _dist);
                     break;
                 case SelectedGizmoMode.Scale:
-                    DrawScaleGizmo(_objPos, _dist);
+                    DrawGizmoScale(_objPos, _dist);
                     break;
             }
         } finally {
@@ -339,7 +341,7 @@ public class GizmoSelected : IDisposable {
         }
     }
 
-    private void DrawGizmo () {
+    private void DrawGizmoPosition () {
         if (go_selected is null) return;
 
         Transform tr_obj = go_selected.Transform;
@@ -350,15 +352,13 @@ public class GizmoSelected : IDisposable {
         float _dist = Vector3.Distance(camPos, _objPos);
         bool isColorSelected;
 
-
         GL.Disable(EnableCap.CullFace);
         GL.Disable(EnableCap.DepthTest);
         GL.Enable(EnableCap.Blend);
 
-        Shader _sh_Unlit = AssetsEngine._sh_Unlit;
-        _sh_Unlit.Use();
-        _sh_Unlit.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
-        _sh_Unlit.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+        shader.Use();
+        shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+        shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
 
         /// Quads
         isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.XY || selectedPositionOverMode == SelectedPositionGizmoMode.XY;
@@ -370,39 +370,46 @@ public class GizmoSelected : IDisposable {
 
         void drawQuad (Vector3 pos, Matrix4x4 basis, Vector3 color) {
             Matrix4x4 m4x4_selected = Matrix4x4.CreateScale(quadScale)*basis*Matrix4x4.CreateTranslation(pos);
-            _sh_Unlit.SetMatrix4x4(uModel, m4x4_selected);
-            _sh_Unlit.SetVector3(uColor, color);
-            _sh_Unlit.SetFloat(uAlpha, 0.5f);
+            shader.SetMatrix4x4(uModel, m4x4_selected);
+            shader.SetVector3(uColor, color);
+            shader.SetFloat(uAlpha, _alphaPlanes);
             AssetsEngine._mesh_PlaneQuad.Draw();
         }
 
         /// Axes
-        Matrix4x4 gizmoBasis = BasisToWorld(gizmoRight, gizmoUp, gizmoForward);
         Vector3 pos3 = go_selected.Transform.Position;
-        Matrix4x4 _m4x4_selectedScale = Matrix4x4.CreateScale(_dist*_axisLength);
+        float axisLen = _dist*_axisLength;
+        float headSize = _dist*_arrowHeadSize;
 
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.X || selectedPositionOverMode == SelectedPositionGizmoMode.X;
-        drawArrow(new Vector3(0, 90, 0), isColorSelected ? Constants.redLight : Constants.red);
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.Y || selectedPositionOverMode == SelectedPositionGizmoMode.Y;
-        drawArrow(new Vector3(-90, 0, 0), isColorSelected ? Constants.greenLight : Constants.green);
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.Z || selectedPositionOverMode == SelectedPositionGizmoMode.Z;
-        drawArrow(Vector3.Zero, isColorSelected ? Constants.blueLight : Constants.blue);
+        drawAxis(gizmoRight, 0, selectedPositionMode == SelectedPositionGizmoMode.X || selectedPositionOverMode == SelectedPositionGizmoMode.X);
+        drawAxis(gizmoUp, 1, selectedPositionMode == SelectedPositionGizmoMode.Y || selectedPositionOverMode == SelectedPositionGizmoMode.Y);
+        drawAxis(gizmoForward, 2, selectedPositionMode == SelectedPositionGizmoMode.Z || selectedPositionOverMode == SelectedPositionGizmoMode.Z);
 
-        void drawArrow (Vector3 rot, Vector3 color) {
-            Matrix4x4 m4x4_selected = _m4x4_selectedScale*rot.EulerToMatrix()*gizmoBasis*Matrix4x4.CreateTranslation(pos3);
-            _sh_Unlit.SetMatrix4x4(uModel, m4x4_selected);
-            _sh_Unlit.SetVector3(uColor, color);
-            _sh_Unlit.SetFloat(uAlpha, 0.5f);
-            Gizmos._mesh_Arrow3D.Draw();
+        void drawAxis (Vector3 axis, int axisIndex, bool highlighted) {
+            Matrix4x4 axisRot = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitZ, axis));
+            shader.SetVector3(uColor, AxisColor(axisIndex, highlighted));
+            shader.SetFloat(uAlpha, _alpha);
+
+            /// Line: _mesh_Line spans -1..1 along Z, so scale Z by half length and shift by half length
+            Matrix4x4 lineModel = Matrix4x4.CreateScale(headSize*0.12f, headSize*0.12f, axisLen)
+                *axisRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen*0.5f);
+            shader.SetMatrix4x4(uModel, lineModel);
+            Gizmos._mesh_Line.Draw(PrimitiveType.Lines);
+
+            /// Head at the line end
+            Matrix4x4 headModel = Matrix4x4.CreateScale(headSize)
+                *axisRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen);
+            shader.SetMatrix4x4(uModel, headModel);
+            Gizmos._mesh_Arrow3DHead.Draw();
         }
     }
 
-    private void UpdateRotationGizmo (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
+    private void UpdateGizmoRotation (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
         selectedRotationOverMode = SelectedRotationGizmoMode.None;
         if (suppressClick) return;
 
-        float ringRadius = distance*_axisLength*1.35f;
-        float hitTolerance = distance*_axisRadius*1.25f;
+        float ringRadius = distance*_axisLength;
+        float hitTolerance = distance*_axisRadius;
         if (selectedRotationMode == SelectedRotationGizmoMode.None && rayTrue) {
             for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
                 Vector3 axis = GetGizmoAxis(axisIndex, transform);
@@ -410,7 +417,7 @@ public class GizmoSelected : IDisposable {
                 if (hit is null) continue;
 
                 Vector3 direction = hit.Value - position;
-                if (MathF.Abs(direction.Length() - ringRadius) > hitTolerance) continue;
+                if (hitTolerance < MathF.Abs(direction.Length() - ringRadius)) continue;
 
                 SelectedRotationGizmoMode mode = (SelectedRotationGizmoMode)(axisIndex + 1);
                 selectedRotationOverMode = mode;
@@ -455,7 +462,7 @@ public class GizmoSelected : IDisposable {
         transform.Rotation = Quaternion.Normalize(delta*rotationDragStart);
     }
 
-    private void UpdateScaleGizmo (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
+    private void UpdateGizmoScale (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
         selectedScaleOverMode = SelectedScaleGizmoMode.None;
         if (suppressClick) return;
 
@@ -500,38 +507,38 @@ public class GizmoSelected : IDisposable {
         transform.LocalScale = SetComponent(scale, scaleDragComponent, value);
     }
 
-    private void DrawRotationGizmo (Vector3 position, float distance) {
-        Shader shader = AssetsEngine._sh_Unlit;
+    private void DrawGizmoRotation (Vector3 position, float distance) {
         shader.Use();
         shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
         shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
         shader.SetFloat(uAlpha, 1f);
 
         Matrix4x4 basis = GetGizmoBasis();
-        float radius = distance*_axisLength*1.35f;
+        float radius = distance*_axisLength*2;
         for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
             SelectedRotationGizmoMode mode = (SelectedRotationGizmoMode)(axisIndex + 1);
+            /// Circle mesh normal is +Y. Rotate that normal onto the target axis.
             Matrix4x4 planeRotation = axisIndex switch {
-                0 => Matrix4x4.CreateRotationY(MathF.PI*0.5f),
-                1 => Matrix4x4.CreateRotationX(-MathF.PI*0.5f),
-                _ => Matrix4x4.Identity,
+                0 => Matrix4x4.CreateRotationZ(-MathF.PI*0.5f), /// Y -> X
+                1 => Matrix4x4.Identity,                         /// Y -> Y
+                _ => Matrix4x4.CreateRotationX(MathF.PI*0.5f),   /// Y -> Z
             };
             Matrix4x4 model = Matrix4x4.CreateScale(radius)*planeRotation*basis*Matrix4x4.CreateTranslation(position);
             shader.SetMatrix4x4(uModel, model);
             shader.SetVector3(uColor, AxisColor(axisIndex, selectedRotationMode == mode || selectedRotationOverMode == mode));
+            shader.SetFloat(uAlpha, _alpha);
             Gizmos._mesh_GizmoCircle.Draw(PrimitiveType.Lines);
         }
     }
 
-    private void DrawScaleGizmo (Vector3 position, float distance) {
-        Shader shader = AssetsEngine._sh_Unlit;
+    private void DrawGizmoScale (Vector3 position, float distance) {
         shader.Use();
         shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
         shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
         shader.SetFloat(uAlpha, 1f);
 
         Matrix4x4 basis = GetGizmoBasis();
-        float length = distance*_axisLength*1.7f;
+        float length = distance*_axisLength;
         float handleSize = distance*_axisRadius;
         for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
             SelectedScaleGizmoMode mode = (SelectedScaleGizmoMode)(axisIndex + 2);
@@ -539,15 +546,16 @@ public class GizmoSelected : IDisposable {
             Vector3 color = AxisColor(axisIndex, selectedScaleMode == mode || selectedScaleOverMode == mode);
 
             Matrix4x4 axisRotation = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitZ, axis));
-            Matrix4x4 lineModel = Matrix4x4.CreateScale(handleSize*0.12f, handleSize*0.12f, length*0.5f)
+            Matrix4x4 lineModel = Matrix4x4.CreateScale(handleSize*0.12f, handleSize*0.12f, length)
                 *axisRotation*Matrix4x4.CreateTranslation(position + axis*length*0.5f);
             shader.SetMatrix4x4(uModel, lineModel);
             shader.SetVector3(uColor, color);
+            shader.SetFloat(uAlpha, _alpha);
             Gizmos._mesh_Line.Draw(PrimitiveType.Lines);
 
             Matrix4x4 handleModel = Matrix4x4.CreateScale(handleSize)*basis*Matrix4x4.CreateTranslation(position + axis*length);
             shader.SetMatrix4x4(uModel, handleModel);
-            Gizmos._mesh_CubeSolid.Draw();
+            AssetsEngine._mesh_Cube.Draw();
         }
     }
 
@@ -676,13 +684,14 @@ public class GizmoSelected : IDisposable {
             //Matrix4x4.Decompose(renderInfo.model, out _, out Quaternion rotation, out Vector3 position);
             //Matrix4x4 outlineModel = Matrix4x4.CreateFromQuaternion(rotation)*Matrix4x4.CreateTranslation(position);
 
-            _sh_Outline.Use();
-            _sh_Outline.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
-            _sh_Outline.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
-            _sh_Outline.SetMatrix4x4(uModel, renderData.model);
-            _sh_Outline.SetFloat(NormalOffset, 0.01f*dist*_outlineWidth);
-            _sh_Outline.SetVector3(uColor, Constants.cyan);
-            _sh_Outline.SetFloat(uAlpha, 1f);
+            Shader sh_Outline = Gizmos._sh_Outline;
+            sh_Outline.Use();
+            sh_Outline.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+            sh_Outline.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+            sh_Outline.SetMatrix4x4(uModel, renderData.model);
+            sh_Outline.SetFloat(NormalOffset, 0.01f*dist*_outlineWidth);
+            sh_Outline.SetVector3(uColor, Constants.cyan);
+            sh_Outline.SetFloat(uAlpha, 1f);
             mesh_outlined.Draw();
         } finally {
             GL.CullFace(TriangleFace.Back);

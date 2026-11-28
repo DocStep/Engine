@@ -19,19 +19,23 @@ public static class ObjLoader {
         string currentMat = "default";
         int rangeStart = 0;
 
+        /// What the file contains. Line-only files (wireframe gizmos) are drawn as Lines.
+        bool hasFaces = false;
+        bool hasLines = false;
+
         uint ResolveVertex (string token) {
             string[] parts = token.Split('/');
-            int pi = int.Parse(parts[0]) - 1;
-            int ti = parts.Length > 1 && parts[1].Length > 0 ? int.Parse(parts[1]) - 1 : -1;
-            int ni = parts.Length > 2 && parts[2].Length > 0 ? int.Parse(parts[2]) - 1 : -1;
+            int pi = ParseObjIndex(parts[0], positions.Count);
+            int ti = 1 < parts.Length && 0 < parts[1].Length ? ParseObjIndex(parts[1], uvs.Count) : -1;
+            int ni = 2 < parts.Length && 0 < parts[2].Length ? ParseObjIndex(parts[2], normals.Count) : -1;
 
             var key = (pi, ti, ni);
             if (cache.TryGetValue(key, out uint existing)) return existing;
 
             Vertex vert = new Vertex {
                 Position = positions[pi],
-                UV = ti >= 0 ? uvs[ti] : Vector2.Zero,
-                Normal = ni >= 0 ? normals[ni] : Vector3.Zero,
+                UV = 0 <= ti ? uvs[ti] : Vector2.Zero,
+                Normal = 0 <= ni ? normals[ni] : Vector3.Zero,
             };
 
             uint newIndex = (uint)vertices.Count;
@@ -61,7 +65,7 @@ public static class ObjLoader {
                     //hasAnyNormal = true;
                     break;
                 case "usemtl":
-                    if (indices.Count > rangeStart) {
+                    if (rangeStart < indices.Count) {
                         subMeshes.Add(new SubMeshRange {
                             MaterialName = currentMat,
                             IndexStart = rangeStart,
@@ -72,6 +76,7 @@ public static class ObjLoader {
                     currentMat = tokens[1];
                     break;
                 case "f": {
+                        hasFaces = true;
                         uint[] faceIndices = new uint[tokens.Length - 1];
                         for (int i = 1; i < tokens.Length; i++)
                             faceIndices[i - 1] = ResolveVertex(tokens[i]);
@@ -80,6 +85,15 @@ public static class ObjLoader {
                             indices.Add(faceIndices[0]);
                             indices.Add(faceIndices[i + 1]);
                             indices.Add(faceIndices[i]);
+                        }
+                        break;
+                    }
+                case "l": {
+                        /// "l 1 2 3" is a polyline: consecutive vertices are joined as segments
+                        hasLines = true;
+                        for (int i = 1; i < tokens.Length - 1; i++) {
+                            indices.Add(ResolveVertex(tokens[i]));
+                            indices.Add(ResolveVertex(tokens[i + 1]));
                         }
                         break;
                     }
@@ -94,10 +108,14 @@ public static class ObjLoader {
             });
         }
 
+        if (vertices.Count == 0 || indices.Count == 0)
+            throw new InvalidDataException("OBJ has no faces or lines: " + path);
+
         return new MeshData {
             Vertices = vertices.ToArray(),
             Indices = indices.ToArray(),
             SubMeshes = subMeshes.ToArray(),
+            PrimitiveType = hasLines && !hasFaces ? Silk.NET.OpenGL.PrimitiveType.Lines : primitiveType,
         };
     }
 
@@ -120,6 +138,15 @@ public static class ObjLoader {
 
         /// OBJ indices are 1-based; position/uv/normal share the same index
         /// here since we write one of each per vertex.
+        if (data.PrimitiveType == Silk.NET.OpenGL.PrimitiveType.Lines) {
+            for (int i = 0; i + 1 < data.Indices.Length; i += 2) {
+                uint a = data.Indices[i] + 1;
+                uint b = data.Indices[i + 1] + 1;
+                writer.WriteLine($"l {a} {b}");
+            }
+            return;
+        }
+
         for (int i = 0; i < data.Indices.Length; i += 3) {
             uint a = data.Indices[i] + 1;
             uint b = data.Indices[i + 1] + 1;

@@ -174,6 +174,8 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         bool isPlaying = Engine.Engine.Instance.EngineState == EngineStates.Ready;
         string playLabel = isPlaying ? "Pause" : "Play";
+
+        ImGui.SameLine();
         float playButtonWidth = ImGui.CalcTextSize(playLabel).X + ImGui.GetStyle().FramePadding.X*2f;
         ImGui.SetCursorPosX((viewport.Size.X - playButtonWidth)*0.5f);
         if (ImGui.Button(playLabel))

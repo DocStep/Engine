@@ -33,7 +33,7 @@ public static class Constants {
     public readonly static float _gridScale = 500;
     public readonly static float _gridDivisionScale = 0.5f;
 
-    public static bool _drawArrowAsMesh = true;
+    //public static bool _drawArrowAsMesh = true;
 
     public static Vector3 Ambient_Color = new Vector3(1f, 1f, 1f);
     public static float Ambient_Intensity = 0.1f;

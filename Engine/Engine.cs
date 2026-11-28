@@ -69,6 +69,7 @@ public class Engine : IDisposable {
         ArgsUtils.Init(launchOptions.Arguments);
         if (isEditorLaunch) ArgsUtils.isEditor = true;
 
+        CrashHandler.Init();
         ThreadUtils.Init();
         Log.Init();
         Log.log($"========== Run ==========", LogType.system);
@@ -169,7 +170,7 @@ public class Engine : IDisposable {
             && de_NavBackRequest?.Invoke() != false)
             RequestClose();
 
-        if (Inputs.Actions[Inputs.EditorPause].pressedDown) {
+        if (Inputs.Actions[Inputs.Ctrl].pressed && Inputs.Actions[Inputs.EditorPause].pressedDown) {
             if (EngineState != EngineStates.Paused) EngineState = EngineStates.Paused;
             else if (EngineState == EngineStates.Paused) EngineState = EngineStates.Ready;
         }

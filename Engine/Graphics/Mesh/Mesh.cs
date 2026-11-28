@@ -30,7 +30,7 @@ public class Mesh : IAsset<Mesh>, IOnLoaded {
 
     public MeshData? Data;
     public AABB LocalAABB;
-    [JsonIgnore, Hide] public Material[] DefaultMaterials;
+    [JsonIgnore, Hide] public Material[]? DefaultMaterials;
 
 
     [JsonIgnore, Hide] private readonly GL GL = null!;

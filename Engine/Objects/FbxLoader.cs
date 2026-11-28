@@ -34,12 +34,12 @@ public static class FbxLoader {
                 Vector3D position = source.Vertices[i];
                 Vector3D normal = source.HasNormals ? source.Normals[i] : new Vector3D(0f, 1f, 0f);
                 Vector3D uv = hasUVs ? source.TextureCoordinateChannels[0][i] : default;
-                System.Numerics.Vector3 enginePosition = new System.Numerics.Vector3(position.X, position.Y, position.Z);
-                System.Numerics.Vector3 engineNormal = new System.Numerics.Vector3(normal.X, normal.Y, normal.Z);
+                Vector3 enginePosition = new Vector3(position.X, position.Y, position.Z);
+                Vector3 engineNormal = new Vector3(normal.X, normal.Y, normal.Z);
                 vertices.Add(new Vertex {
                     Position = enginePosition*FbxCentimetersToMeters,
                     Normal = engineNormal,
-                    UV = new System.Numerics.Vector2(uv.X, uv.Y),
+                    UV = new Vector2(uv.X, uv.Y),
                 });
             }
 
