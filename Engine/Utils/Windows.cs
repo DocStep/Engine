@@ -10,18 +10,31 @@ public static class Windows {
     public static Silk.NET.Windowing.IWindow Window = null!;
     public static Silk.NET.Input.IInputContext Input = null!;
 
+    /// Setting: true = borderless fullscreen (alt-tab friendly), false = exclusive fullscreen
+    public static bool BorderlessFullscreen = false;
+
+    private static bool isFullscreen;
+    /// Remembers which mode was entered, so changing the setting while fullscreen still exits correctly
+    private static bool enteredBorderless;
+    private static Silk.NET.Maths.Vector2D<int> windowedPosition;
+    private static Silk.NET.Maths.Vector2D<int> windowedSize;
+
+    /// Size/position are applied one frame after the state change, some backends ignore them otherwise
+    private static bool applyPending;
+    private static Silk.NET.Maths.Vector2D<int> pendingPosition;
+    private static Silk.NET.Maths.Vector2D<int> pendingSize;
+
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
-        Silk.NET.Windowing.IWindow Window = Silk.NET.Windowing.Window.Create(options);
+        Window = Silk.NET.Windowing.Window.Create(options);
 
-        IEnumerable<Silk.NET.Windowing.IMonitor> monitors = Silk.NET.Windowing.Monitor.GetMonitors(Window);
-        Silk.NET.Windowing.IMonitor monitor = monitors.First();
+        Silk.NET.Windowing.IMonitor monitor = Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
         Silk.NET.Maths.Vector2D<int> screenSize = monitor.VideoMode.Resolution ?? new Silk.NET.Maths.Vector2D<int>(1920, 1080);
         Window.Position = new Silk.NET.Maths.Vector2D<int>((screenSize.X - options.Size.X)/2, (screenSize.Y - options.Size.Y)/2);
 
         Window.FocusChanged += Focus;
 
-        Engine.Instance.de_Update += Update;
+        Engine.Instance.de_UpdateAlways += UpdateAlways;
         return Window;
     }
 
@@ -47,17 +60,63 @@ public static class Windows {
     }
 
 
-    private static void Update () {
-        if (Inputs.Actions[Inputs.FullscreenSwitch].pressedDown) {
-            Log.log("FullscreenSwitch");
-            if (Windows.Window.WindowState == Silk.NET.Windowing.WindowState.Fullscreen) {
-                Windows.Window.WindowState = Silk.NET.Windowing.WindowState.Normal;
-            } else {
-                Windows.Window.WindowState = Silk.NET.Windowing.WindowState.Fullscreen;
-            }
+    private static void UpdateAlways () {
+        /// Apply the size/position requested last frame
+        if (applyPending) {
+            Window.Size = pendingSize;
+            Window.Position = pendingPosition;
+            applyPending = false;
         }
 
+        if (Inputs.Actions[Inputs.FullscreenToogle].pressedDown) ToggleFullscreen();
+
         // Exit is routed through Engine's close-request flow so the editor can confirm unsaved changes.
+    }
+
+
+    /// Windowed <-> fullscreen. The fullscreen type depends on BorderlessFullscreen.
+    public static void ToggleFullscreen () {
+        if (!isFullscreen) EnterFullscreen();
+        else ExitFullscreen();
+    }
+
+
+    private static void EnterFullscreen () {
+        /// Save the windowed state BEFORE changing anything
+        windowedPosition = Window.Position;
+        windowedSize = Window.Size;
+        enteredBorderless = BorderlessFullscreen;
+
+        if (enteredBorderless) {
+            /// Window.Monitor is often null in windowed mode
+            Silk.NET.Windowing.IMonitor monitor = Window.Monitor ?? Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
+            Silk.NET.Maths.Rectangle<int> bounds = monitor.Bounds;
+
+            /// Must not be maximized, otherwise Size/Position are ignored
+            Window.WindowState = Silk.NET.Windowing.WindowState.Normal;
+            Window.WindowBorder = Silk.NET.Windowing.WindowBorder.Hidden;
+
+            pendingPosition = bounds.Origin;
+            pendingSize = bounds.Size;
+            applyPending = true;
+        } else {
+            Window.WindowState = Silk.NET.Windowing.WindowState.Fullscreen;
+        }
+
+        isFullscreen = true;
+    }
+
+
+    private static void ExitFullscreen () {
+        Window.WindowState = Silk.NET.Windowing.WindowState.Normal;
+        Window.WindowBorder = Silk.NET.Windowing.WindowBorder.Resizable;
+
+        /// Restore explicitly, the backend often does not (applied next frame)
+        pendingPosition = windowedPosition;
+        pendingSize = windowedSize;
+        applyPending = true;
+
+        isFullscreen = false;
     }
 
 }

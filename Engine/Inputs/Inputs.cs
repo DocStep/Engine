@@ -151,8 +151,8 @@ public static class Inputs {
     public const string Temp = nameof(Temp);
     public const string EditorSave = nameof(EditorSave);
     public const string Exit = nameof(Exit);
-    public const string PP = nameof(PP);
-    public const string FullscreenSwitch = nameof(FullscreenSwitch);
+    public const string PPToggle = nameof(PPToggle);
+    public const string FullscreenToogle = nameof(FullscreenToogle);
 
 
     public static Dictionary<string, InputsGroup> Actions = null!;
@@ -205,8 +205,8 @@ public static class Inputs {
         [Temp] = new InputsGroup(new List<Keys>() { Keys.RightBracket }, hidden: true),
         [EditorSave] = new InputsGroup(new List<Keys>() { Keys.O }, hidden: true),
         [Exit] = new InputsGroup(new List<Keys>() { Keys.Escape }, hidden: true),
-        [PP] = new InputsGroup(new List<Keys>() { Keys.Z }, hidden: true),
-        [FullscreenSwitch] = new InputsGroup(new List<Keys>() { Keys.F11 }, hidden: true),
+        [PPToggle] = new InputsGroup(new List<Keys>() { Keys.Z }, hidden: true),
+        [FullscreenToogle] = new InputsGroup(new List<Keys>() { Keys.F11 }, hidden: true),
     };
 
 

@@ -9,7 +9,7 @@ public class PostProcessStack : IDisposable {
     public PostProcessStack () {
         QuadVAO = Renderer.GL.GenVertexArray();
         Windows.Window.FramebufferResize += Resize;
-        Engine.Instance.de_UpdateAlways += Update;
+        Engine.Instance.de_UpdateAlways += UpdateAlways;
 
         Resize(Renderer.Instance.Width, Renderer.Instance.Height);
     }
@@ -39,8 +39,8 @@ public class PostProcessStack : IDisposable {
     [Hide] readonly List<PostProcessPass> _chain = new List<PostProcessPass>();
 
 
-    public void Update () {
-        if (Input.Inputs.Actions[Input.Inputs.PP].pressedDown) {
+    public void UpdateAlways () {
+        if (Input.Inputs.Actions[Input.Inputs.PPToggle].pressedDown) {
             Enabled = !Enabled;
         }
     }
