@@ -11,10 +11,6 @@ public static class FbxLoader {
     private const float FbxCentimetersToMeters = 0.01f;
 
     public static MeshData Load (string path) {
-        string name = System.IO.Path.GetFileNameWithoutExtension(path);
-        bool correctPlaneOrientation = name.Equals("Plane", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("PlaneMaterials", StringComparison.OrdinalIgnoreCase);
-
         using AssimpContext importer = new AssimpContext();
         AssimpScene scene = importer.ImportFile(path,
             PostProcessSteps.Triangulate
@@ -40,10 +36,6 @@ public static class FbxLoader {
                 Vector3D uv = hasUVs ? source.TextureCoordinateChannels[0][i] : default;
                 System.Numerics.Vector3 enginePosition = new System.Numerics.Vector3(position.X, position.Y, position.Z);
                 System.Numerics.Vector3 engineNormal = new System.Numerics.Vector3(normal.X, normal.Y, normal.Z);
-                if (correctPlaneOrientation) {
-                    enginePosition = new System.Numerics.Vector3(-enginePosition.X, enginePosition.Y, -enginePosition.Z);
-                    engineNormal = new System.Numerics.Vector3(-engineNormal.X, engineNormal.Y, -engineNormal.Z);
-                }
                 vertices.Add(new Vertex {
                     Position = enginePosition*FbxCentimetersToMeters,
                     Normal = engineNormal,

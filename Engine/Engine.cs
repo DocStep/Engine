@@ -43,6 +43,7 @@ public class Engine : IDisposable {
 
     public Action? de_Closing = null;
     public Func<bool>? de_ClosingRequest = null;
+    public Func<bool>? de_NavBackRequest = null;
 
     /// Debug
     public EngineStates EngineState = EngineStates.Loading;
@@ -164,6 +165,10 @@ public class Engine : IDisposable {
         WindowInput.Update();
         Inputs.Update();
 
+        if ((Inputs.Actions[Inputs.NavBack].pressedDown || Inputs.Actions[Inputs.Exit].pressedDown)
+            && de_NavBackRequest?.Invoke() != false)
+            RequestClose();
+
         if (Inputs.Actions[Inputs.EditorPause].pressedDown) {
             if (EngineState != EngineStates.Paused) EngineState = EngineStates.Paused;
             else if (EngineState == EngineStates.Paused) EngineState = EngineStates.Ready;
@@ -256,6 +261,11 @@ public class Engine : IDisposable {
             Window.Close();
         }
     }*/
+
+    private void RequestClose () {
+        if (de_ClosingRequest?.Invoke() == false) return;
+        Windows.Window.Close();
+    }
 
     private void OnClosing () {
         if (de_ClosingRequest?.Invoke() == false) {

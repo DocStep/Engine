@@ -27,7 +27,11 @@ public class GizmoSelected : IDisposable {
     public SelectedRotationGizmoMode selectedRotationMode;
     public SelectedScaleGizmoMode selectedScaleMode;
     public bool isInteracting => selectedPositionMode != SelectedPositionGizmoMode.None
-        || selectedPositionOverMode != SelectedPositionGizmoMode.None;
+        || selectedPositionOverMode != SelectedPositionGizmoMode.None
+        || selectedRotationMode != SelectedRotationGizmoMode.None
+        || selectedRotationOverMode != SelectedRotationGizmoMode.None
+        || selectedScaleMode != SelectedScaleGizmoMode.None
+        || selectedScaleOverMode != SelectedScaleGizmoMode.None;
 
     private const float _squareSize = 0.04f;
     private const float _axisLength = 0.15f;
@@ -39,9 +43,20 @@ public class GizmoSelected : IDisposable {
     public Vector3 selectedDragMargin;
     public bool selectedGizmoWorldSpace = true;
     private bool isMouseBlocked = false;
+    private bool skipSelectionClick;
+    private Vector3 rotationDragAxis;
+    private Vector3 rotationDragStartDirection;
+    private Quaternion rotationDragStart;
+    private Vector3 scaleDragAxis;
+    private Vector3 scaleDragStart;
+    private float rotationDragAngle;
+    private float scaleDragStartPosition;
+    private int scaleDragComponent;
 
     /// Draw Gizmos
     public SelectedPositionGizmoMode selectedPositionOverMode;
+    public SelectedRotationGizmoMode selectedRotationOverMode;
+    public SelectedScaleGizmoMode selectedScaleOverMode;
     private Vector3 quadXYPos;
     private Vector3 quadXZPos;
     private Vector3 quadYZPos;
@@ -74,6 +89,8 @@ public class GizmoSelected : IDisposable {
             selectedGizmoWorldSpace = !selectedGizmoWorldSpace;
         }
 
+        bool suppressSelectionClick = skipSelectionClick;
+        skipSelectionClick = false;
         bool rayTrue = Renderer.Instance.Camera.GetRayMouse(out Ray ray);
 
         switch (selectedGizmoMode) {
@@ -112,6 +129,7 @@ public class GizmoSelected : IDisposable {
                 quadYZPos = _objPos + _dist*_squareSize*quadYZOffset;
 
                 /// Ray-dependent picking/dragging only below this point
+                if (suppressSelectionClick) break;
                 if (!rayTrue) {
                     if (selectedPositionMode != SelectedPositionGizmoMode.None && !Inputs.Actions[Inputs.LMB].pressed) {
                         selectedPositionMode = SelectedPositionGizmoMode.None;
@@ -211,7 +229,9 @@ public class GizmoSelected : IDisposable {
                         }
                         if (pos is not null) {
                             go_selected.Transform.Stop();
-                            go_selected.Transform.Position = pos.Value + selectedDragMargin;
+                            Vector3 newPosition = pos.Value + selectedDragMargin;
+                            if (IsControlHeld()) newPosition = Snap(newPosition, 0.5f);
+                            go_selected.Transform.Position = newPosition;
                             go_selected.Transform.Rotation = selectedDragRot;
                         }
                     }
@@ -224,6 +244,14 @@ public class GizmoSelected : IDisposable {
                     }
                 }
 
+                break;
+            case SelectedGizmoMode.Rotation:
+                selectedPositionOverMode = SelectedPositionGizmoMode.None;
+                UpdateRotationGizmo(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
+                break;
+            case SelectedGizmoMode.Scale:
+                selectedPositionOverMode = SelectedPositionGizmoMode.None;
+                UpdateScaleGizmo(rayTrue, ray, tr_obj, _objPos, _dist, suppressSelectionClick);
                 break;
         }
 
@@ -292,7 +320,23 @@ public class GizmoSelected : IDisposable {
         _sh_Unlit.SetVector3(uViewPos, Renderer.Instance.Camera.CameraPos);
 
         DrawOutline();
-        DrawGizmo();
+        GL.Disable(EnableCap.DepthTest);
+        GL.DepthMask(false);
+        try {
+            switch (selectedGizmoMode) {
+                case SelectedGizmoMode.Position:
+                    DrawGizmo();
+                    break;
+                case SelectedGizmoMode.Rotation:
+                    DrawRotationGizmo(_objPos, _dist);
+                    break;
+                case SelectedGizmoMode.Scale:
+                    DrawScaleGizmo(_objPos, _dist);
+                    break;
+            }
+        } finally {
+            GL.DepthMask(true);
+        }
     }
 
     private void DrawGizmo () {
@@ -352,6 +396,225 @@ public class GizmoSelected : IDisposable {
             Gizmos._mesh_Arrow3D.Draw();
         }
     }
+
+    private void UpdateRotationGizmo (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
+        selectedRotationOverMode = SelectedRotationGizmoMode.None;
+        if (suppressClick) return;
+
+        float ringRadius = distance*_axisLength*1.35f;
+        float hitTolerance = distance*_axisRadius*1.25f;
+        if (selectedRotationMode == SelectedRotationGizmoMode.None && rayTrue) {
+            for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
+                Vector3 axis = GetGizmoAxis(axisIndex, transform);
+                Vector3? hit = Raycast.IntersectPlane(ray, position, axis);
+                if (hit is null) continue;
+
+                Vector3 direction = hit.Value - position;
+                if (MathF.Abs(direction.Length() - ringRadius) > hitTolerance) continue;
+
+                SelectedRotationGizmoMode mode = (SelectedRotationGizmoMode)(axisIndex + 1);
+                selectedRotationOverMode = mode;
+                if (!Inputs.Actions[Inputs.LMB].pressedDown) continue;
+
+                selectedRotationMode = mode;
+                rotationDragAxis = axis;
+                rotationDragStartDirection = Vector3.Normalize(direction);
+                rotationDragStart = transform.Rotation;
+                rotationDragAngle = 0f;
+                isMouseBlocked = true;
+                CameraEditor.Instance?.BlockMouse(this);
+                break;
+            }
+        }
+
+        if (selectedRotationMode == SelectedRotationGizmoMode.None) return;
+        if (!Inputs.Actions[Inputs.LMB].pressed) {
+            selectedRotationMode = SelectedRotationGizmoMode.None;
+            isMouseBlocked = false;
+            CameraEditor.Instance?.UnblockMouse(this);
+            return;
+        }
+        if (!rayTrue) return;
+
+        Vector3? dragHit = Raycast.IntersectPlane(ray, position, rotationDragAxis);
+        if (dragHit is null) return;
+        Vector3 currentDirection = dragHit.Value - position;
+        if (currentDirection.LengthSquared() < 1e-8f) return;
+        currentDirection = Vector3.Normalize(currentDirection);
+
+        float frameAngle = MathF.Atan2(
+            Vector3.Dot(rotationDragAxis, Vector3.Cross(rotationDragStartDirection, currentDirection)),
+            Vector3.Dot(rotationDragStartDirection, currentDirection));
+        rotationDragAngle += frameAngle;
+        rotationDragStartDirection = currentDirection;
+
+        float appliedAngle = IsControlHeld()
+            ? MathF.Round(rotationDragAngle/Mathf.Deg2Rad/15f)*15f*Mathf.Deg2Rad
+            : rotationDragAngle;
+        Quaternion delta = Quaternion.CreateFromAxisAngle(rotationDragAxis, appliedAngle);
+        transform.Rotation = Quaternion.Normalize(delta*rotationDragStart);
+    }
+
+    private void UpdateScaleGizmo (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
+        selectedScaleOverMode = SelectedScaleGizmoMode.None;
+        if (suppressClick) return;
+
+        float length = distance*_axisLength*1.7f;
+        float radius = distance*_axisRadius*1.4f;
+        if (selectedScaleMode == SelectedScaleGizmoMode.None && rayTrue) {
+            for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
+                Vector3 axis = GetGizmoAxis(axisIndex, transform);
+                if (TryPickAxis(ray, position, axis, length, radius) is null) continue;
+
+                selectedScaleOverMode = (SelectedScaleGizmoMode)(axisIndex + 2);
+                if (!Inputs.Actions[Inputs.LMB].pressedDown) continue;
+
+                selectedScaleMode = selectedScaleOverMode;
+                scaleDragAxis = axis;
+                scaleDragComponent = axisIndex;
+                scaleDragStart = transform.LocalScale;
+                Vector3? startPoint = Raycast.ClosestPointRayToAxis(ray, position, axis);
+                scaleDragStartPosition = startPoint is null ? 0f : Vector3.Dot(startPoint.Value - position, axis);
+                isMouseBlocked = true;
+                CameraEditor.Instance?.BlockMouse(this);
+                break;
+            }
+        }
+
+        if (selectedScaleMode == SelectedScaleGizmoMode.None) return;
+        if (!Inputs.Actions[Inputs.LMB].pressed) {
+            selectedScaleMode = SelectedScaleGizmoMode.None;
+            isMouseBlocked = false;
+            CameraEditor.Instance?.UnblockMouse(this);
+            return;
+        }
+        if (!rayTrue) return;
+
+        Vector3? currentPoint = Raycast.ClosestPointRayToAxis(ray, position, scaleDragAxis);
+        if (currentPoint is null) return;
+        float currentPosition = Vector3.Dot(currentPoint.Value - position, scaleDragAxis);
+        Vector3 scale = scaleDragStart;
+        float value = GetComponent(scale, scaleDragComponent) + currentPosition - scaleDragStartPosition;
+        if (IsControlHeld()) value = MathF.Round(value/0.1f)*0.1f;
+        if (MathF.Abs(value) < 0.001f) value = MathF.CopySign(0.001f, value == 0f ? 1f : value);
+        transform.LocalScale = SetComponent(scale, scaleDragComponent, value);
+    }
+
+    private void DrawRotationGizmo (Vector3 position, float distance) {
+        Shader shader = AssetsEngine._sh_Unlit;
+        shader.Use();
+        shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+        shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+        shader.SetFloat(uAlpha, 1f);
+
+        Matrix4x4 basis = GetGizmoBasis();
+        float radius = distance*_axisLength*1.35f;
+        for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
+            SelectedRotationGizmoMode mode = (SelectedRotationGizmoMode)(axisIndex + 1);
+            Matrix4x4 planeRotation = axisIndex switch {
+                0 => Matrix4x4.CreateRotationY(MathF.PI*0.5f),
+                1 => Matrix4x4.CreateRotationX(-MathF.PI*0.5f),
+                _ => Matrix4x4.Identity,
+            };
+            Matrix4x4 model = Matrix4x4.CreateScale(radius)*planeRotation*basis*Matrix4x4.CreateTranslation(position);
+            shader.SetMatrix4x4(uModel, model);
+            shader.SetVector3(uColor, AxisColor(axisIndex, selectedRotationMode == mode || selectedRotationOverMode == mode));
+            Gizmos._mesh_GizmoCircle.Draw(PrimitiveType.Lines);
+        }
+    }
+
+    private void DrawScaleGizmo (Vector3 position, float distance) {
+        Shader shader = AssetsEngine._sh_Unlit;
+        shader.Use();
+        shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+        shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+        shader.SetFloat(uAlpha, 1f);
+
+        Matrix4x4 basis = GetGizmoBasis();
+        float length = distance*_axisLength*1.7f;
+        float handleSize = distance*_axisRadius;
+        for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
+            SelectedScaleGizmoMode mode = (SelectedScaleGizmoMode)(axisIndex + 2);
+            Vector3 axis = GetGizmoAxis(axisIndex, go_selected!.Transform);
+            Vector3 color = AxisColor(axisIndex, selectedScaleMode == mode || selectedScaleOverMode == mode);
+
+            Matrix4x4 axisRotation = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitZ, axis));
+            Matrix4x4 lineModel = Matrix4x4.CreateScale(handleSize*0.12f, handleSize*0.12f, length*0.5f)
+                *axisRotation*Matrix4x4.CreateTranslation(position + axis*length*0.5f);
+            shader.SetMatrix4x4(uModel, lineModel);
+            shader.SetVector3(uColor, color);
+            Gizmos._mesh_Line.Draw(PrimitiveType.Lines);
+
+            Matrix4x4 handleModel = Matrix4x4.CreateScale(handleSize)*basis*Matrix4x4.CreateTranslation(position + axis*length);
+            shader.SetMatrix4x4(uModel, handleModel);
+            Gizmos._mesh_CubeSolid.Draw();
+        }
+    }
+
+    private Vector3 GetGizmoAxis (int axisIndex, Transform transform) {
+        if (selectedGizmoWorldSpace) return axisIndex switch {
+            0 => Vector3.UnitX,
+            1 => Vector3.UnitY,
+            _ => Vector3.UnitZ,
+        };
+        return axisIndex switch {
+            0 => transform.Right,
+            1 => transform.Up,
+            _ => transform.Forward,
+        };
+    }
+
+    private Matrix4x4 GetGizmoBasis () => BasisToWorld(
+        selectedGizmoWorldSpace ? Vector3.UnitX : go_selected!.Transform.Right,
+        selectedGizmoWorldSpace ? Vector3.UnitY : go_selected!.Transform.Up,
+        selectedGizmoWorldSpace ? Vector3.UnitZ : go_selected!.Transform.Forward);
+
+    private static Vector3 AxisColor (int axis, bool highlighted) => (axis, highlighted) switch {
+        (0, true) => Constants.redLight,
+        (1, true) => Constants.greenLight,
+        (2, true) => Constants.blueLight,
+        (0, false) => Constants.red,
+        (1, false) => Constants.green,
+        _ => Constants.blue,
+    };
+
+    private static Vector3? TryPickAxis (Ray ray, Vector3 origin, Vector3 axis, float length, float radius) {
+        Vector3? pointOnAxis = Raycast.ClosestPointRayToAxis(ray, origin, axis);
+        if (pointOnAxis is null) return null;
+        float alongAxis = Vector3.Dot(pointOnAxis.Value - origin, axis);
+        if (alongAxis < 0f || length < alongAxis) return null;
+
+        Vector3 rayDirection = Vector3.Normalize(ray.Direction);
+        float alongRay = MathF.Max(0f, Vector3.Dot(pointOnAxis.Value - ray.Origin, rayDirection));
+        Vector3 pointOnRay = ray.Origin + alongRay*rayDirection;
+        return Vector3.Distance(pointOnRay, pointOnAxis.Value) <= radius ? pointOnAxis : null;
+    }
+
+    private static Quaternion RotationFromTo (Vector3 from, Vector3 to) {
+        from = Vector3.Normalize(from);
+        to = Vector3.Normalize(to);
+        float dot = Vector3.Dot(from, to);
+        if (dot < -0.999999f)
+            return Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI);
+        Vector3 cross = Vector3.Cross(from, to);
+        return Quaternion.Normalize(new Quaternion(cross, 1f + dot));
+    }
+
+    private static bool IsControlHeld () => WindowInput.GetKey(Keys.LeftControl) || WindowInput.GetKey(Keys.RightControl);
+    private static Vector3 Snap (Vector3 value, float step) => new Vector3(
+        MathF.Round(value.X/step)*step,
+        MathF.Round(value.Y/step)*step,
+        MathF.Round(value.Z/step)*step);
+    private static float GetComponent (Vector3 value, int axis) => axis switch {
+        0 => value.X,
+        1 => value.Y,
+        _ => value.Z,
+    };
+    private static Vector3 SetComponent (Vector3 value, int axis, float component) => axis switch {
+        0 => new Vector3(component, value.Y, value.Z),
+        1 => new Vector3(value.X, component, value.Z),
+        _ => new Vector3(value.X, value.Y, component),
+    };
 
     private void DrawOutline () {
         if (Renderer.Instance.Camera is null) return;
@@ -446,7 +709,21 @@ public class GizmoSelected : IDisposable {
     }
 
 
-    public void UpdateSelected (GameObject? go) {
+    public void SetGizmoMode (SelectedGizmoMode mode) {
+        if (selectedGizmoMode == mode) return;
+        selectedPositionMode = SelectedPositionGizmoMode.None;
+        selectedPositionOverMode = SelectedPositionGizmoMode.None;
+        selectedRotationMode = SelectedRotationGizmoMode.None;
+        selectedRotationOverMode = SelectedRotationGizmoMode.None;
+        selectedScaleMode = SelectedScaleGizmoMode.None;
+        selectedScaleOverMode = SelectedScaleGizmoMode.None;
+        if (isMouseBlocked) CameraEditor.Instance?.UnblockMouse(this);
+        isMouseBlocked = false;
+        selectedGizmoMode = mode;
+    }
+
+    public void UpdateSelected (GameObject? go, bool fromSceneClick = false) {
+        skipSelectionClick = fromSceneClick && Inputs.Actions[Inputs.LMB].pressedDown;
         go_selected = go;
         if (go is null) return;
 

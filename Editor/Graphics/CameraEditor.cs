@@ -221,7 +221,7 @@ public sealed class CameraEditor : Camera {
                     && !Gizmos._gizmo_Selected.isInteracting) {
                     Raycast.RaycastSceneMesh(SceneManager.ActiveScene, ray, out MeshComponent? hitMeshComp, out Vector3 hitPos, out Vector3 hitNormal);
                     if (hitMeshComp is not null) {
-                        Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject);
+                        Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
                     } else {
                         Gizmos._gizmo_Selected.UpdateSelected(null);
                     }

@@ -34,6 +34,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         Engine.Engine.Instance.de_UpdateAlways += Update;
         Engine.Engine.Instance.de_Render += Draw;
         Engine.Engine.Instance.de_ClosingRequest += OnClosingRequest;
+        Engine.Engine.Instance.de_NavBackRequest += OnNavBackRequest;
         Engine.Engine.Instance.de_Closing += EditorTabs.Closing;
 
         Renderer.Instance.de_Dispose += Dispose;
@@ -97,6 +98,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         if (_isClosing) return;
 
         ImGUI.Update((float)Time.unscaledDeltaTime);
+        HandleEditorShortcuts();
 
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
@@ -170,7 +172,6 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.SameLine();
         if (ImGui.Button("Save Scene")) SaveScene();
 
-        ImGui.SameLine();
         bool isPlaying = Engine.Engine.Instance.EngineState == EngineStates.Ready;
         string playLabel = isPlaying ? "Pause" : "Play";
         float playButtonWidth = ImGui.CalcTextSize(playLabel).X + ImGui.GetStyle().FramePadding.X*2f;
@@ -192,15 +193,25 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         _closeConfirmationRequested = true;
         return false;
     }
+    private bool OnNavBackRequest () {
+        if (!_closeConfirmed) _closeConfirmationRequested = true;
+        return false;
+    }
     private void DrawCloseConfirmation () {
         if (_closeConfirmationRequested) {
+            if (Inputs.Actions[Inputs.NavBack].pressed) return;
             ImGui.OpenPopup("Unsaved Scene Changes");
             _closeConfirmationRequested = false;
         }
         if (!ImGui.BeginPopupModal("Unsaved Scene Changes", ImGuiWindowFlags.AlwaysAutoResize)) return;
 
-        ImGui.TextWrapped("The scene has unsaved changes. Save before closing?");
+        ImGui.TextWrapped(SceneManager.ActiveScene?.IsDirty == true
+            ? "The scene has unsaved changes. Save before closing?"
+            : "Save the scene before closing?");
         if (_saveError is not null) ImGui.TextWrapped(_saveError);
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.48f, 0.18f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.16f, 0.62f, 0.24f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.08f, 0.36f, 0.12f, 1f));
         if (ImGui.Button("Save and Close")) {
             if (SaveScene()) {
                 _closeConfirmed = true;
@@ -208,12 +219,17 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 ImGui.CloseCurrentPopup();
             }
         }
+        ImGui.PopStyleColor(3);
         ImGui.SameLine();
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.55f, 0.12f, 0.12f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.72f, 0.18f, 0.18f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.42f, 0.08f, 0.08f, 1f));
         if (ImGui.Button("Close Without Saving")) {
             _closeConfirmed = true;
             _closeRequested = true;
             ImGui.CloseCurrentPopup();
         }
+        ImGui.PopStyleColor(3);
         ImGui.SameLine();
         if (ImGui.Button("Cancel")) {
             _saveError = null;
@@ -791,6 +807,23 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         Vector2 avail = ImGui.GetContentRegionAvail();
         Vector2 _sceneAvail = new Vector2(MathF.Max(MathF.Floor(avail.X), 1), MathF.Max(MathF.Floor(avail.Y), 1));
         return _sceneAvail;
+    }
+
+    private void HandleEditorShortcuts () {
+        ImGuiIOPtr io = ImGui.GetIO();
+        bool controlDown = WindowInput.GetKey(Keys.LeftControl) || WindowInput.GetKey(Keys.RightControl);
+        if (controlDown && WindowInput.GetKeyDown(Keys.S)) {
+            SaveScene();
+            return;
+        }
+        if (controlDown || io.WantTextInput || ImGui.IsAnyItemActive()) return;
+
+        if (WindowInput.GetKeyDown(Keys.Alpha1))
+            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Position);
+        else if (WindowInput.GetKeyDown(Keys.Alpha2))
+            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Rotation);
+        else if (WindowInput.GetKeyDown(Keys.Alpha3))
+            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Scale);
     }
 
     /// Mouse position remapped into Scene FBO pixel space, or null if outside the panel

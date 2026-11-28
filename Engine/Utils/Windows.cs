@@ -57,7 +57,7 @@ public static class Windows {
             }
         }
 
-        if (Inputs.Actions[Inputs.Exit].pressed) Windows.Window.Close();
+        // Exit is routed through Engine's close-request flow so the editor can confirm unsaved changes.
     }
 
 }

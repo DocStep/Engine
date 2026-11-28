@@ -20,7 +20,7 @@ vec2 SampleSphericalMap(vec3 v) {
 void main() {
     vec3 N = normalize(vNormal);
     vec3 V = normalize(uViewPos - vFragPos);
-    vec3 R = reflect(-V, N);
+    vec3 R = reflect(-V, -N);
 
     /// linear HDR out, tonemap pass does exposure, tonemap and gamma
     // vec3 color = textureLod(uSkybox, SampleSphericalMap(R), 0.0).rgb;

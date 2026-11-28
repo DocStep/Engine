@@ -121,6 +121,7 @@ public class Scene : IAsset<Scene> {
         };
         SceneManager.Instance.Scenes.Add(scene);
         Prefab.LoadObjects(path);
+        scene.MarkSaved();
         return scene;
     }
 
