@@ -58,7 +58,8 @@ public partial class TextRenderer : IDisposable {
         Texts.Clear();
     }
 
-    public unsafe void DrawText (string text, float x, float y, int targetWidth, int targetHeight, bool graphFont = false, Vector3? textColor = null) {
+    public unsafe void DrawText (string text, float x, float y, int targetWidth, int targetHeight,
+        bool graphFont = false, Vector3? textColor = null, bool compositeWithBackground = false) {
         FontAtlas atlas = graphFont ? _graphAtlas : _atlas;
         _vertices.Clear();
         float cursorX = x;
@@ -87,9 +88,14 @@ public partial class TextRenderer : IDisposable {
 
         Matrix4x4 ortho = Matrix4x4.CreateOrthographicOffCenter(0, targetWidth, targetHeight, 0, -1f, 1f);
 
+        bool depthWasEnabled = GL.IsEnabled(EnableCap.DepthTest);
+        bool blendWasEnabled = GL.IsEnabled(EnableCap.Blend);
         GL.Disable(EnableCap.DepthTest);
-        GL.Enable(EnableCap.Blend);
-        GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        if (compositeWithBackground) GL.Disable(EnableCap.Blend);
+        else {
+            GL.Enable(EnableCap.Blend);
+            GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        }
 
         _material.shader.Use();
         _material.shader.SetMatrix4x4(Shader.uProjection, ortho);
@@ -97,8 +103,15 @@ public partial class TextRenderer : IDisposable {
         _material.shader.SetVector3(Shader.uColor, textColor ?? Vector3.One);
         _material.shader.SetFloat("uAlpha", 1f);
         _material.shader.SetFloat("uAlphaCutoff", 0f);
+        _material.shader.SetInt("uCompositeWithBackground", compositeWithBackground ? 1 : 0);
+        _material.shader.SetVector2("uViewportSize", new Vector2(targetWidth, targetHeight));
         GL.ActiveTexture(TextureUnit.Texture0);
         GL.BindTexture(TextureTarget.Texture2D, atlas.TextureId);
+        if (compositeWithBackground) {
+            GL.ActiveTexture(TextureUnit.Texture1);
+            GL.BindTexture(TextureTarget.Texture2D, _textBackgroundTexture);
+            _material.shader.SetInt("uBackgroundTexture", 1);
+        }
 
         GL.BindVertexArray(_vao);
         GL.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
@@ -111,7 +124,11 @@ public partial class TextRenderer : IDisposable {
         GL.DrawArrays(PrimitiveType.Triangles, 0, (uint)arr.Length);
         Renderer.Instance.Stats.DrawCallsUI++;
 
-        GL.Enable(EnableCap.DepthTest);
+        if (depthWasEnabled) GL.Enable(EnableCap.DepthTest);
+        else GL.Disable(EnableCap.DepthTest);
+        if (blendWasEnabled) GL.Enable(EnableCap.Blend);
+        else GL.Disable(EnableCap.Blend);
+        GL.ActiveTexture(TextureUnit.Texture0);
     }
 
 
@@ -119,6 +136,7 @@ public partial class TextRenderer : IDisposable {
         GL.DeleteVertexArray(_vao);
         GL.DeleteBuffer(_vbo);
         GL.DeleteTexture(_solidTexture);
+        DisposeF3();
         //_material.Dispose();
         _atlas.Dispose();
         _graphAtlas.Dispose();
