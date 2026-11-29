@@ -324,6 +324,8 @@ public sealed class GameBuilder {
             "-p:GenerateDocumentationFile=false",
             "-p:SatelliteResourceLanguages=en",
             "-p:PublishSingleFile=" + singleFile.ToString().ToLowerInvariant(),
+            //"-p:EngineIconScript=" + Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(GameBuilder).Assembly.Location)!, "..", "..", "..", "..", "Engine", "GenerateIcon.ps1")),
+            //"-p:EngineIconPng=" + Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(GameBuilder).Assembly.Location)!, "..", "..", "..", "..", "Engine", "src", "Textures", "icon.png")),
         };
         if (singleFile) {
             if (!request.FrameworkDependent)

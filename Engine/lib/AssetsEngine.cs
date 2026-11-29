@@ -201,9 +201,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mat_CameraFocus.Save("src/Materials/CameraFocus.mat");
 
         _tex_Test = Texture.Load("src/Textures/RGBA_Test.png");
-        _tex_White = Texture.Load("src/Textures/white.png");
-        _tex_Vignette = Texture.Load("src/Textures/vignette.png");
-
+        _tex_Black = Texture.Load("src/Textures/Black.png");
+        _tex_White = Texture.Load("src/Textures/White.png");
     }
 
 
@@ -265,8 +264,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
 
 
     public readonly static Texture _tex_Test = null!;
+    public readonly static Texture _tex_Black = null!;
     public readonly static Texture _tex_White = null!;
-    public readonly static Texture _tex_Vignette = null!;
 
 
     public readonly static Mesh _mesh_Torus = null!;

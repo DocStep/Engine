@@ -18,12 +18,19 @@ public sealed class Game : Microsoft.Xna.Framework.Game {
 
         Window.Title = "Survival Engine";
         Window.AllowUserResizing = true;
+        Window.ClientSizeChanged += ApplyDarkTitleBar;
 
         TargetElapsedTime = TimeSpan.FromSeconds(1.0 / 300.0);
         IsFixedTimeStep = true;
     }
 
     private readonly GraphicsDeviceManager _graphics;
+
+    private void ApplyDarkTitleBar (object? sender, EventArgs e) {
+        if (!OperatingSystem.IsWindows()) return;
+        var handle = Window.Handle;
+        if (handle != IntPtr.Zero) Engine.WinLib.SetTitleBarColor(handle);
+    }
     private SpriteBatch? _spriteBatch;
     private WireframeCube? _skybox;
     private WorldGrid? _grid;

@@ -1,4 +1,5 @@
-﻿using System.Linq;
+using System.Linq;
+using System.Runtime.InteropServices;
 using Engine;
 using Silk.NET.Core;
 using StbImageSharp;
@@ -28,8 +29,13 @@ public static class Windows {
 
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
+        options.IsVisible = false;
         Window = Silk.NET.Windowing.Window.Create(options);
-        Window.Load += SetWindowIcon;
+        Window.Load += () => {
+            SetWindowIcon();
+            WinLib.SetDarkTitleBar(Window);
+            Window.IsVisible = true;
+        };
 
         Silk.NET.Windowing.IMonitor monitor = Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
         Silk.NET.Maths.Vector2D<int> screenSize = monitor.VideoMode.Resolution ?? new Silk.NET.Maths.Vector2D<int>(1920, 1080);
@@ -54,7 +60,6 @@ public static class Windows {
         Window.SetWindowIcon(new[] { new RawImage(icon.Width, icon.Height, icon.Data) });
     }
 
-
     public static Silk.NET.Windowing.WindowOptions options = Silk.NET.Windowing.WindowOptions.Default with {
         Size = new Silk.NET.Maths.Vector2D<int>(1600, 900),
         Title = "Engine",
@@ -78,7 +83,7 @@ public static class Windows {
 
 
     private static void UpdateAlways () {
-        /// Apply the size/position requested last frame
+/// Apply the size/position requested last frame
         if (applyPending) {
             Window.Size = pendingSize;
             Window.Position = pendingPosition;
@@ -138,3 +143,7 @@ public static class Windows {
     }
 
 }
+
+
+
+
