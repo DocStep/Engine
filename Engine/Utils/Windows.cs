@@ -1,5 +1,7 @@
 ﻿using System.Linq;
 using Engine;
+using Silk.NET.Core;
+using StbImageSharp;
 using Inputs = Engine.Input.Inputs;
 
 namespace Engine;
@@ -27,6 +29,7 @@ public static class Windows {
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
         Window = Silk.NET.Windowing.Window.Create(options);
+        Window.Load += SetWindowIcon;
 
         Silk.NET.Windowing.IMonitor monitor = Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
         Silk.NET.Maths.Vector2D<int> screenSize = monitor.VideoMode.Resolution ?? new Silk.NET.Maths.Vector2D<int>(1920, 1080);
@@ -37,6 +40,20 @@ public static class Windows {
         Engine.Instance.de_UpdateAlways += UpdateAlways;
         return Window;
     }
+
+
+    private static void SetWindowIcon () {
+        string iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "src", "Textures", "icon.png");
+        if (!File.Exists(iconPath)) {
+            Log.log($"Window icon not found: {iconPath}", LogType.warning);
+            return;
+        }
+
+        using FileStream iconStream = File.OpenRead(iconPath);
+        ImageResult icon = ImageResult.FromStream(iconStream, ColorComponents.RedGreenBlueAlpha);
+        Window.SetWindowIcon(new[] { new RawImage(icon.Width, icon.Height, icon.Data) });
+    }
+
 
     public static Silk.NET.Windowing.WindowOptions options = Silk.NET.Windowing.WindowOptions.Default with {
         Size = new Silk.NET.Maths.Vector2D<int>(1600, 900),

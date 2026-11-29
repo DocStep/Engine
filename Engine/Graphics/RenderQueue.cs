@@ -65,13 +65,15 @@ public sealed class RenderQueue {
         if (!sorted) Array.Sort(keys, indices, 0, Count);
     }
 
-    /// End (exclusive) of the run of identical mesh+material that starts at start
+    /// End (exclusive) of the run sharing mesh, material and index range that starts at start
     public int RunEnd (int start) {
         ref readonly RenderData first = ref this[start];
         int end = start + 1;
         while (end < Count) {
             ref readonly RenderData next = ref this[end];
-            if (!ReferenceEquals(next.mesh, first.mesh) || !ReferenceEquals(next.material, first.material)) break;
+            if (!ReferenceEquals(next.mesh, first.mesh) || !ReferenceEquals(next.material, first.material)
+                || next.indexOffset != first.indexOffset || next.indexCount != first.indexCount
+                || next.primitiveType != first.primitiveType) break;
             end++;
         }
         return end;

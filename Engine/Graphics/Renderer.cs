@@ -15,10 +15,9 @@ namespace Engine.Graphics;
 
 public class Renderer {
     public Renderer () {
-        Instance = this;
-
         if (Instance is not null && Instance != this)
             throw new Exception($"[ctor] {typeof(Renderer)}.{nameof(Instance)} ({GetHashCode()}) is not null");
+        Instance = this;
 
         Engine.Instance.de_Render += Render;
         Engine.Instance.de_Closing += Dispose;
@@ -123,13 +122,13 @@ public class Renderer {
 
         /// Render
         Camera = MainCamera;
+        StatsStart();
         if (Camera is null) {
             Log.log($"No {nameof(Graphics.Camera)} found");
             ClearRenderData();
             return;
         }
         ComponentsManager.Instance.UpdateRenderComponents();
-        StatsStart();
 
         de_PreRender?.Invoke();
 

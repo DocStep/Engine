@@ -22,8 +22,17 @@ public static class GameLauncher {
 
         string[] launchArgs = args.Where(a => a != "-editor").ToArray();
         if (editor) launchArgs = launchArgs.Append("-editor").ToArray();
-        if (options.DefaultScene is not null && EngineLaunchOptions.Parse(launchArgs).ScenePath is null)
-            launchArgs = new[] { "-scene", options.DefaultScene }.Concat(launchArgs).ToArray();
+
+        string? defaultScene = options.DefaultScene;
+        if (options.Packaged) {
+            string buildScenePath = Path.Combine(AppContext.BaseDirectory, "src", "Scenes", "BuildStartScene.txt");
+            if (File.Exists(buildScenePath)) {
+                string configuredScene = File.ReadAllText(buildScenePath).Trim();
+                if (!string.IsNullOrEmpty(configuredScene)) defaultScene = configuredScene;
+            }
+        }
+        if (defaultScene is not null && EngineLaunchOptions.Parse(launchArgs).ScenePath is null)
+            launchArgs = new[] { "-scene", defaultScene }.Concat(launchArgs).ToArray();
 
         new Engine(new EngineEntryPoint() {
             Arguments = launchArgs,

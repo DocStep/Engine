@@ -23,6 +23,8 @@ public sealed class BuildRequest {
     public string ProjectPath { get; init; } = string.Empty;
     public string OutputPath { get; init; } = string.Empty;
     public string RuntimeIdentifier { get; init; } = string.Empty;
+    public string StartScene { get; init; } = string.Empty;
+    public bool FrameworkDependent { get; init; }
     public BuildType BuildType { get; init; } = BuildType.Grouped;
 }
 
@@ -49,7 +51,12 @@ public sealed class GameBuilder {
     // ---------- Request / names / settings ----------
 
     public static bool TryCreateRequest (string projectPath, string outputPath, string runtimeIdentifier, BuildType buildType,
-            [NotNullWhen(true)] out BuildRequest? request, out string error) {
+            [NotNullWhen(true)] out BuildRequest? request, out string error) =>
+        TryCreateRequest(projectPath, outputPath, runtimeIdentifier, buildType, string.Empty, false, out request, out error);
+
+
+    public static bool TryCreateRequest (string projectPath, string outputPath, string runtimeIdentifier, BuildType buildType,
+            string startScene, bool frameworkDependent, [NotNullWhen(true)] out BuildRequest? request, out string error) {
         request = null;
         error = string.Empty;
 
@@ -85,6 +92,8 @@ public sealed class GameBuilder {
             ProjectPath = fullProject,
             OutputPath = fullOutput,
             RuntimeIdentifier = runtimeIdentifier.Trim(),
+            StartScene = startScene?.Trim() ?? string.Empty,
+            FrameworkDependent = frameworkDependent,
             BuildType = buildType,
         };
         return true;
@@ -130,6 +139,12 @@ public sealed class GameBuilder {
         "BuildTabOutputPath.txt");
 
 
+    private static string GetStartSceneSettingsPath (string projectPath) => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        GetGameName(projectPath),
+        "BuildTabStartScene.txt");
+
+
     /// <summary>Returns the last saved output path for this game, or null. May throw IOException / UnauthorizedAccessException.</summary>
     public static string? LoadOutputPath (string projectPath) {
         if (string.IsNullOrWhiteSpace(projectPath))
@@ -152,6 +167,25 @@ public sealed class GameBuilder {
     }
 
 
+    /// <summary>Returns the last saved start scene, or null if no value was saved.</summary>
+    public static string? LoadStartScene (string projectPath) {
+        if (string.IsNullOrWhiteSpace(projectPath))
+            return null;
+        string settingsPath = GetStartSceneSettingsPath(projectPath);
+        return File.Exists(settingsPath) ? File.ReadAllText(settingsPath).Trim() : null;
+    }
+
+
+    /// <summary>May throw IOException / UnauthorizedAccessException.</summary>
+    public static void SaveStartScene (string projectPath, string startScene) {
+        if (string.IsNullOrWhiteSpace(projectPath))
+            return;
+        string settingsPath = GetStartSceneSettingsPath(projectPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        File.WriteAllText(settingsPath, startScene);
+    }
+
+
     // ---------- Actions ----------
 
     public async Task<BuildResult> PublishAsync (BuildRequest request) {
@@ -165,7 +199,7 @@ public sealed class GameBuilder {
                 return new BuildResult(false, $"Publish failed with exit code {exitCode}.");
 
             StatusChanged?.Invoke("Copying files...");
-            CopyPublishOutput(stagingPath, request.OutputPath, request.BuildType);
+            CopyPublishOutput(stagingPath, request.OutputPath, request.BuildType, request.StartScene);
             return new BuildResult(true, $"Publish succeeded: {request.OutputPath}");
         } catch (Win32Exception ex) {
             return new BuildResult(false, $"Could not start dotnet: {ex.Message}");
@@ -283,7 +317,7 @@ public sealed class GameBuilder {
             "-c", "Release",
             "-o", stagingPath,
             "-r", request.RuntimeIdentifier,
-            "-p:SelfContained=true",
+            "-p:SelfContained=" + (!request.FrameworkDependent).ToString().ToLowerInvariant(),
             "-p:GameBuild=true",
             "-p:DebugType=none",
             "-p:DebugSymbols=false",
@@ -292,7 +326,8 @@ public sealed class GameBuilder {
             "-p:PublishSingleFile=" + singleFile.ToString().ToLowerInvariant(),
         };
         if (singleFile) {
-            args.Add("-p:EnableCompressionInSingleFile=true");
+            if (!request.FrameworkDependent)
+                args.Add("-p:EnableCompressionInSingleFile=true");
             args.Add("-p:IncludeNativeLibrariesForSelfExtract=true");
         }
         foreach (string arg in args)
@@ -318,7 +353,7 @@ public sealed class GameBuilder {
 
     // ---------- Output layout ----------
 
-    private static void CopyPublishOutput (string stagingPath, string outputPath, BuildType buildType) {
+    private static void CopyPublishOutput (string stagingPath, string outputPath, BuildType buildType, string startScene) {
         Directory.CreateDirectory(outputPath);
 
         foreach (string pattern in OldArtifactPatterns) {
@@ -353,6 +388,14 @@ public sealed class GameBuilder {
 
         foreach (string stagedDirectory in Directory.GetDirectories(stagingPath, "*", SearchOption.TopDirectoryOnly))
             CopyDirectory(stagedDirectory, Path.Combine(outputPath, Path.GetFileName(stagedDirectory)));
+
+        string startScenePath = Path.Combine(outputPath, "src", "Scenes", "BuildStartScene.txt");
+        if (string.IsNullOrWhiteSpace(startScene)) {
+            if (File.Exists(startScenePath)) File.Delete(startScenePath);
+        } else {
+            Directory.CreateDirectory(Path.GetDirectoryName(startScenePath)!);
+            File.WriteAllText(startScenePath, startScene);
+        }
 
         if (movedLibraries.Count > 0)
             UpdateDependencyPaths(Path.Combine(outputPath, mainAssemblyName + ".deps.json"), movedLibraries);

@@ -18,6 +18,8 @@ public class BuildTab : IEditorTab {
     private string _projectPath = GameBuilder.FindProjectFile();
     private string _outputPath = string.Empty;
     private string _runtimeIdentifier = RuntimeInformation.RuntimeIdentifier;
+    private string _startScene = "SceneMaterials";
+    private bool _frameworkDependent = true;
     private BuildType _buildType = BuildType.Grouped;
     private string? _settingsWarning;
     private volatile bool _showBuildLogs;
@@ -40,8 +42,9 @@ public class BuildTab : IEditorTab {
 
         try {
             _outputPath = GameBuilder.LoadOutputPath(_projectPath) ?? _outputPath;
+            _startScene = GameBuilder.LoadStartScene(_projectPath) ?? _startScene;
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
-            _settingsWarning = $"Could not load the last build path: {ex.Message}";
+            _settingsWarning = $"Could not load the last build settings: {ex.Message}";
         }
     }
 
@@ -54,6 +57,8 @@ public class BuildTab : IEditorTab {
         ImGui.InputText("Game project (.csproj)", ref _projectPath, 1024);
         ImGui.InputText("Output directory", ref _outputPath, 1024);
         ImGui.InputText("Runtime identifier", ref _runtimeIdentifier, 128);
+        ImGui.InputText("Start scene", ref _startScene, 512);
+        ImGui.Checkbox("Framework-dependent (.NET runtime required)", ref _frameworkDependent);
         int buildTypeIndex = (int)_buildType;
         string[] buildTypeNames = { "None", "Grouped", "Single file" };
         if (ImGui.Combo("Build type", ref buildTypeIndex, buildTypeNames, buildTypeNames.Length))
@@ -99,7 +104,8 @@ public class BuildTab : IEditorTab {
 
 
     private void StartPublish () {
-        if (!GameBuilder.TryCreateRequest(_projectPath, _outputPath, _runtimeIdentifier, _buildType, out BuildRequest? request, out string error)) {
+        if (!GameBuilder.TryCreateRequest(_projectPath, _outputPath, _runtimeIdentifier, _buildType,
+                _startScene, _frameworkDependent, out BuildRequest? request, out string error)) {
             _status = error;
             return;
         }
@@ -108,6 +114,7 @@ public class BuildTab : IEditorTab {
         _outputLines.Clear();
         _settingsWarning = null;
         RememberOutputPath(request.ProjectPath, request.OutputPath);
+        RememberStartScene(request.ProjectPath, request.StartScene);
 
         _isPublishing = true;
         _status = "Starting publish...";
@@ -165,6 +172,15 @@ public class BuildTab : IEditorTab {
             GameBuilder.SaveOutputPath(projectPath, outputPath);
         } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
             _settingsWarning = $"Could not remember the build path: {ex.Message}";
+        }
+    }
+
+
+    private void RememberStartScene (string projectPath, string startScene) {
+        try {
+            GameBuilder.SaveStartScene(projectPath, startScene);
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            _settingsWarning = $"Could not remember the start scene: {ex.Message}";
         }
     }
 
