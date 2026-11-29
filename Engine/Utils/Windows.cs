@@ -88,16 +88,17 @@ public static class Windows {
         enteredBorderless = BorderlessFullscreen;
 
         if (enteredBorderless) {
-            /// Window.Monitor is often null in windowed mode
             Silk.NET.Windowing.IMonitor monitor = Window.Monitor ?? Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
-            Silk.NET.Maths.Rectangle<int> bounds = monitor.Bounds;
 
-            /// Must not be maximized, otherwise Size/Position are ignored
+            /// Bounds is the work area (no taskbar), so take the full size from the video mode
+            Silk.NET.Maths.Vector2D<int> fullSize = monitor.VideoMode.Resolution ?? monitor.Bounds.Size;
+            Silk.NET.Maths.Vector2D<int> origin = monitor.Bounds.Origin;
+
             Window.WindowState = Silk.NET.Windowing.WindowState.Normal;
             Window.WindowBorder = Silk.NET.Windowing.WindowBorder.Hidden;
 
-            pendingPosition = bounds.Origin;
-            pendingSize = bounds.Size;
+            pendingPosition = origin;
+            pendingSize = fullSize;
             applyPending = true;
         } else {
             Window.WindowState = Silk.NET.Windowing.WindowState.Fullscreen;

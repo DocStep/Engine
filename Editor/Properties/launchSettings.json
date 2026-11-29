@@ -5,7 +5,7 @@
     },
     "Editor -console": {
       "commandName": "Project",
-      "commandLineArgs": "-console"
+      "commandLineArgs": "-console -editor"
     }
   }
 }
