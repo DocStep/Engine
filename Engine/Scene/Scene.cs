@@ -91,9 +91,13 @@ public class Scene : IAsset<Scene> {
 
 
     public void Save (string path) {
+        if (!IsDirty) return;
+
         Prefab.SaveObjects(Objects, path);
         Path = System.IO.Path.GetFullPath(path);
         MarkSaved();
+
+        Log.log($"Scene saved: {Name}");
     }
     public static Scene Create (string path) {
         string fullPath = System.IO.Path.GetFullPath(path);
