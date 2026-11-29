@@ -1,4 +1,4 @@
-﻿using RawFont = Engine.Graphics.UI.RawFont;
+﻿using FontRaw = Engine.Graphics.UI.FontRaw;
 using FontAtlas = Engine.Graphics.UI.FontAtlas;
 
 namespace Engine;
@@ -6,9 +6,16 @@ namespace Engine;
 
 /// Loads, caches, and disposes engine assets by path
 public static class Assets {
+
     static readonly Dictionary<string, IAsset> _cache = new Dictionary<string, IAsset>();
     static readonly Dictionary<string, int> _refCount = new Dictionary<string, int>();
-    public const string DefaultFontPath = "src/Fonts/FuturaCyrillicMedium.ttf";
+
+    public const string DefaultFontPath = "src/Fonts/NotoSans-Regular.ttf";
+    //"src/Fonts/Consolas.ttf",
+    //"src/Fonts/FuturaCyrillicMedium.ttf",
+    //"src/Fonts/NotoSans-Regular.ttf",
+    //"src/Fonts/OpenSans-Medium.ttf",
+    //"src/Fonts/OpenSans-Regular.ttf",
 
     static readonly Dictionary<string, FontAtlas> _fontCache = new Dictionary<string, FontAtlas>();
     static readonly Dictionary<string, int> _fontRefCount = new Dictionary<string, int>();
@@ -43,7 +50,7 @@ public static class Assets {
         if (assetType == typeof(Graphics.Texture)) return [".png", ".jpg", ".jpeg", ".bmp", ".tga"];
         if (assetType == typeof(Graphics.HdrTexture)) return [".hdr", ".hdrf"];
         if (assetType == typeof(Graphics.ShaderRaw)) return [".shader", ".glsl", ".vert", ".frag"];
-        if (assetType == typeof(Graphics.UI.RawFont)) return [".ttf"];
+        if (assetType == typeof(Graphics.UI.FontRaw)) return [".ttf"];
         if (assetType == typeof(Audio.AudioClip)) return [".wav"];
         if (assetType == typeof(Scene) || assetType == typeof(GameObject)) return [".json"];
         return [];
@@ -128,18 +135,17 @@ public static class Assets {
     /// size skips the disk read
     public static FontAtlas LoadFont (string path, float fontSize) {
         string key = FontCacheKey(path, fontSize);
-
         if (_fontCache.TryGetValue(key, out FontAtlas? existing)) {
             _fontRefCount[key]++;
             return existing;
         }
 
-        RawFont font = Load<RawFont>(path)!;
+        FontRaw font = Load<FontRaw>(path)!;
         FontAtlas atlas;
         try {
             atlas = FontAtlas.Load(font, fontSize);
         } catch (Exception e) {
-            Unload<RawFont>(path); /// undo the ref bump above since the atlas never got cached
+            Unload<FontRaw>(path); /// undo the ref bump above since the atlas never got cached
             throw new IOException($"Failed to bake FontAtlas from '{path}' at size {fontSize}: {e.Message}.", e);
         }
 
@@ -175,7 +181,7 @@ public static class Assets {
         _fontCache.Remove(key);
         _fontRefCount.Remove(key);
 
-        Unload<RawFont>(path);
+        Unload<FontRaw>(path);
     }
 
     /// Disposes and clears every cached asset, e.g. on engine shutdown

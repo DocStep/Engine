@@ -7,6 +7,7 @@ public class MaterialUI : Material {
         Face = RenderFace.Both;
         DepthTest = false;
         DepthWrite = false;
+        SetFloat("uAlphaCutoff", 0f);
     }
 
     [Hide][Newtonsoft.Json.JsonIgnore] public uint textureId;

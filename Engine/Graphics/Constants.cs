@@ -61,7 +61,7 @@ public static class Constants {
 
 
     public static int textRendererMarginLeft = 10;
-    public static Vector3 textRendererColor = 0.2f*Vector3.One;
+    public static Vector3 textRendererColor = Vector3.One;
 
 
 }

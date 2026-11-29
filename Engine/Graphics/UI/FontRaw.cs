@@ -2,7 +2,7 @@
 
 
 /// Raw font file bytes, loaded once and reused to bake atlases at any size
-public class RawFont : IAsset<RawFont> {
+public class FontRaw : IAsset<FontRaw> {
 
     public string Name { get; set; } = null!;
     public long Id { get; set; }
@@ -15,8 +15,8 @@ public class RawFont : IAsset<RawFont> {
         File.WriteAllBytes(path, Data);
     }
 
-    public static RawFont Load (string path, int part = 100) {
-        return new RawFont {
+    public static FontRaw Load (string path, int part = 100) {
+        return new FontRaw {
             Name = System.IO.Path.GetFileName(path),
             Path = path,
             Data = File.ReadAllBytes(path),

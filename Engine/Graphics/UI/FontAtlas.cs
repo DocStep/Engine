@@ -6,6 +6,7 @@ namespace Engine.Graphics.UI;
 
 /// Baked font atlas for a single font at a single size
 public class FontAtlas : IDisposable {
+
     GL? GL = null;
     public uint TextureId;
     public int AtlasWidth;
@@ -20,7 +21,7 @@ public class FontAtlas : IDisposable {
         public float XAdvance;
     }
 
-    public static FontAtlas Load (RawFont font, float fontSize) {
+    public static FontAtlas Load (FontRaw font, float fontSize) {
         byte[] fontData = font.Data;
         GL gl = Renderer.GL;
 
@@ -77,6 +78,8 @@ public class FontAtlas : IDisposable {
         }
         gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
         gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Linear);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
 
         for (int i = 0; i < 96; i++) {
             StbTrueType.stbtt_bakedchar bc = bakedChars[i];

@@ -158,6 +158,7 @@ public class TextComponent : UIRenderingElement {
         Vector2 origin = rect.Min + AlignOffset();
         Vector2 size = rect.ActualSize;
         _material.SetVector4(Shader.uTint, Color);
+        _material.SetFloat("uAlphaCutoff", 0f);
 
         Renderer.Instance.AddRenderData(new RenderData {
             //name = "UIText",

@@ -3,14 +3,21 @@
 namespace Engine.Graphics.UI;
 
 
-public class TextRenderer : IDisposable {
+public partial class TextRenderer : IDisposable {
     public unsafe TextRenderer () {
         GL = Renderer.GL;
         _atlas = Assets.LoadFont(Assets.DefaultFontPath, 24);
+        _graphAtlas = Assets.LoadFont(Assets.DefaultFontPath, 20);
         _material = AssetsEngine._mat_Text;
         
         _vao = GL.GenVertexArray();
         _vbo = GL.GenBuffer();
+        _solidTexture = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, _solidTexture);
+        byte[] whitePixel = { 255, 255, 255, 255 };
+        fixed (byte* pixel = whitePixel) GL.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba8, 1, 1, 0, PixelFormat.Rgba, PixelType.UnsignedByte, pixel);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
 
         GL.BindVertexArray(_vao);
         GL.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
@@ -31,6 +38,7 @@ public class TextRenderer : IDisposable {
 
     GL GL;
     FontAtlas _atlas;
+    FontAtlas _graphAtlas;
     uint _vao, _vbo;
     Material _material;
 
@@ -44,46 +52,21 @@ public class TextRenderer : IDisposable {
         Texts.Add(new TextRenderInfo(obj?.ToString()));
     }
 
-    private bool _renderF3 = false;
-    public bool renderF3 {
-        get => _renderF3;
-        set {
-            if (_renderF3 != value) {
-                _renderF3 = value;
-            }
-        }
-    }
+    private uint _solidTexture;
 
     public void Reset () {
         Texts.Clear();
     }
 
-    internal void Draw () {
-        if (Input.Inputs.Actions[Input.Inputs.F3].pressedDown) _renderF3 = !_renderF3;
-        if (_renderF3) {
-            int targetWidth = Renderer.Instance.Width;
-            int targetHeight = Renderer.Instance.Height;
-            GL.Viewport(0, 0, (uint)targetWidth, (uint)targetHeight);
-            GL.Disable(EnableCap.CullFace);
-
-            int count = Texts.Count;
-            int y = 0;
-            int yStep = 20;
-            for (int i = 0; i < count; i++) {
-                y += yStep;
-                DrawText(Texts[i].text, Constants.textRendererMarginLeft, y, targetWidth, targetHeight);
-            }
-        }
-    }
-
-    public unsafe void DrawText (string text, float x, float y, int targetWidth, int targetHeight) {
+    public unsafe void DrawText (string text, float x, float y, int targetWidth, int targetHeight, bool graphFont = false, Vector3? textColor = null) {
+        FontAtlas atlas = graphFont ? _graphAtlas : _atlas;
         _vertices.Clear();
         float cursorX = x;
         float screenWidth = Windows.Window.Size.X;
         float screenHeight = Windows.Window.Size.Y;
 
         foreach (char c in text) {
-            if (!_atlas.Chars.TryGetValue(c, out FontAtlas.CharInfo ci)) continue;
+            if (!atlas.Chars.TryGetValue(c, out FontAtlas.CharInfo ci)) continue;
 
             float x0 = cursorX + ci.XOffset;
             float y0 = y + ci.YOffset;
@@ -111,8 +94,11 @@ public class TextRenderer : IDisposable {
         _material.shader.Use();
         _material.shader.SetMatrix4x4(Shader.uProjection, ortho);
         _material.Apply();
+        _material.shader.SetVector3(Shader.uColor, textColor ?? Vector3.One);
+        _material.shader.SetFloat("uAlpha", 1f);
+        _material.shader.SetFloat("uAlphaCutoff", 0f);
         GL.ActiveTexture(TextureUnit.Texture0);
-        GL.BindTexture(TextureTarget.Texture2D, _atlas.TextureId);
+        GL.BindTexture(TextureTarget.Texture2D, atlas.TextureId);
 
         GL.BindVertexArray(_vao);
         GL.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
@@ -132,8 +118,10 @@ public class TextRenderer : IDisposable {
     public void Dispose () {
         GL.DeleteVertexArray(_vao);
         GL.DeleteBuffer(_vbo);
+        GL.DeleteTexture(_solidTexture);
         //_material.Dispose();
         _atlas.Dispose();
+        _graphAtlas.Dispose();
     }
 
 }
