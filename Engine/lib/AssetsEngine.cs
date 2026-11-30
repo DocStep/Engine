@@ -77,6 +77,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mesh_Capsule = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Capsule.fbx"))!;
         _mesh_Plane = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Plane.fbx"))!;
         _mesh_PlaneQuad = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "PlaneQuad.fbx"))!;
+        _mesh_Cylinder = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Cylinder.fbx"))!;
+        _mesh_Cone = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Cone.fbx"))!;
 
         _sh_Text = new Shader("src/Shaders/UI/Text_Vertex.shader", "src/Shaders/UI/Text_Fragment.shader", "Text");
         _sh_Text.Save("src/Shaders/UI/Text.shader");
@@ -84,7 +86,7 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mat_Text.SetInt(Shader.uTexture, 0);
         _mat_Text.SetVector3(uColor, Constants.textRendererColor);
         _mat_Text.Save("src/Materials/UI/Text.mat");
-        _font_Futura = File.ReadAllBytes("src/Fonts/FuturaCyrillicMedium.ttf");
+        _font_Futura = File.ReadAllBytes(Dirs.ResolveAssetPath("src/Fonts/FuturaCyrillicMedium.ttf"));
 
         /// Editor
         _mat_Smooth = new Material(_mat_Lit) { Name = "Smooth", };
@@ -237,6 +239,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
     public readonly static Mesh _mesh_Capsule = null!;
     public readonly static Mesh _mesh_Plane = null!;
     public readonly static Mesh _mesh_PlaneQuad = null!;
+    public readonly static Mesh _mesh_Cylinder = null!;
+    public readonly static Mesh _mesh_Cone = null!;
 
     public readonly static Shader _sh_Text = null!;
     public readonly static Material _mat_Text = null!;
@@ -293,6 +297,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mesh_Capsule.Dispose();
         _mesh_Plane.Dispose();
         _mesh_PlaneQuad.Dispose();
+        _mesh_Cylinder.Dispose();
+        _mesh_Cone.Dispose();
 
         _sh_Lit_Instanced.Dispose();
         _sh_Unlit.Dispose();

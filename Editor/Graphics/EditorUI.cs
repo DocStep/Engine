@@ -355,6 +355,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         long id = Marshal.ReadInt64(payload.Data);
         return SceneManager.ActiveScene?.GameObjects.FirstOrDefault(gameObject => gameObject.Id == id);
     }
+    public static unsafe string? AcceptAssetPathDragPayload () {
+        ImGuiPayloadPtr payload = ImGui.AcceptDragDropPayload("ENGINE_ASSET_PATH");
+        if (payload.NativePtr == null || payload.DataSize <= 1) return null;
+        return Marshal.PtrToStringUTF8(payload.Data, (int)payload.DataSize - 1);
+    }
 
     public static void DrawObject (object target, IEnumerable<Attribute>? attributes = null) {
         ImGui.PushID(target.GetHashCode());

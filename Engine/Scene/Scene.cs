@@ -1,5 +1,7 @@
 ﻿using Newtonsoft.Json;
 
+using System.Linq;
+
 namespace Engine;
 
 
@@ -91,9 +93,17 @@ public class Scene : IAsset<Scene> {
 
 
     public void Save (string path) {
-        if (!IsDirty) return;
-
-        Prefab.SaveObjects(Objects, path);
+        // Only top-level scene objects are file roots; children remain part of
+        // their parent's flattened hierarchy. Prefab.Save accepts a selected
+        // child explicitly and intentionally treats that child as a root.
+        List<GameObject> roots = Objects.Where(go => go.Transform.Parent is null).ToList();
+        if (!IsDirty) {
+            // Compact chunk layers own their sidecar data, so flush them even
+            // when no ordinary scene field is dirty.
+            Prefab.PrepareChunkData(roots);
+            return;
+        }
+        Prefab.SaveObjects(roots, path);
         Path = System.IO.Path.GetFullPath(path);
         MarkSaved();
 
@@ -108,6 +118,7 @@ public class Scene : IAsset<Scene> {
             Path = fullPath,
             Name = System.IO.Path.GetFileNameWithoutExtension(fullPath),
         };
+        scene.MarkDirty();
         scene.Save(fullPath);
         return scene;
     }

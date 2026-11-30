@@ -6,11 +6,19 @@ public static class Dirs {
     private static string? projectRoot;
     public static string Root { get; } = AppContext.BaseDirectory;
     public static string ProjectRoot => projectRoot ??= FindProjectRoot();
-    public static string AssetsPath { get; } = System.IO.Path.Combine(Root, "src");
-    public static string Shaders { get; } = System.IO.Path.Combine(AssetsPath, "Shaders");
-    public static string Textures { get; } = System.IO.Path.Combine(AssetsPath, "Textures");
-    public static string Models { get; } = System.IO.Path.Combine(AssetsPath, "Models");
-    public static string Fonts { get; } = System.IO.Path.Combine(AssetsPath, "Fonts");
+    /// The single asset root for the active project. During development this is
+    /// the project's source `src` directory; packaged runs fall back to the
+    /// executable's copied `src` directory.
+    public static string AssetsPath {
+        get {
+            string projectAssets = System.IO.Path.Combine(ProjectRoot, "src");
+            return Directory.Exists(projectAssets) ? projectAssets : System.IO.Path.Combine(Root, "src");
+        }
+    }
+    public static string Shaders => System.IO.Path.Combine(AssetsPath, "Shaders");
+    public static string Textures => System.IO.Path.Combine(AssetsPath, "Textures");
+    public static string Models => System.IO.Path.Combine(AssetsPath, "Models");
+    public static string Fonts => System.IO.Path.Combine(AssetsPath, "Fonts");
     public static string Scenes {
         get {
             string projectScenes = System.IO.Path.Combine(ProjectRoot, "Scenes");
@@ -49,6 +57,12 @@ public static class Dirs {
             for (DirectoryInfo? directory = new(startPath); directory is not null; directory = directory.Parent) {
                 if (File.Exists(System.IO.Path.Combine(directory.FullName, "Game.csproj")))
                     return directory.FullName;
+                // Game projects keep both source assets and persistent data at
+                // their root. This also works for projects whose csproj is not
+                // named Game.csproj.
+                if (Directory.Exists(System.IO.Path.Combine(directory.FullName, "src"))
+                    && Directory.Exists(System.IO.Path.Combine(directory.FullName, "Data")))
+                    return directory.FullName;
                 string gameProject = System.IO.Path.Combine(directory.FullName, "Game", "Game.csproj");
                 if (File.Exists(gameProject))
                     return System.IO.Path.GetDirectoryName(gameProject)!;
@@ -74,6 +88,26 @@ public static class Dirs {
     /// Resolves a path relative to a base folder, e.g. Resolve(Textures, "player.png")
     public static string Path (string baseDir, string relativePath) {
         return System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, relativePath));
+    }
+
+    public static string ResolveAssetPath (string path) {
+        if (System.IO.Path.IsPathRooted(path)) return path;
+        if (path.Equals("src", StringComparison.OrdinalIgnoreCase)) return AssetsPath;
+        string prefix = "src" + System.IO.Path.DirectorySeparatorChar;
+        string alternatePrefix = "src" + System.IO.Path.AltDirectorySeparatorChar;
+        if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(alternatePrefix, StringComparison.OrdinalIgnoreCase))
+            return System.IO.Path.Combine(AssetsPath, path[4..]);
+        return System.IO.Path.Combine(Root, path);
+    }
+
+    public static string ResolveAssetWritePath (string path) {
+        if (System.IO.Path.IsPathRooted(path)) return path;
+        if (path.Equals("src", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("src" + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("src" + System.IO.Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            return ResolveAssetPath(path);
+        return System.IO.Path.GetFullPath(path);
     }
 
 }

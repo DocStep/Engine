@@ -14,6 +14,9 @@ public static class GameLauncher {
 
     public static void Run (string[] args, LaunchSettings options) {
         bool editor = options.UseEditor && !options.Packaged;
+        EngineLaunchOptions requested = EngineLaunchOptions.Parse(args);
+        Dirs.InitializeProjectRoot(requested.ProjectRoot);
+        bool explicitScene = requested.ScenePath is not null;
 
         if (options.Packaged) {
             ConfigureNativeLibraries();
@@ -24,6 +27,9 @@ public static class GameLauncher {
         if (editor) launchArgs = launchArgs.Append("-editor").ToArray();
 
         string? defaultScene = options.DefaultScene;
+        if (editor && !explicitScene)
+            defaultScene = EditorStartupScene.Load() ?? defaultScene;
+
         if (options.Packaged) {
             string buildScenePath = Path.Combine(AppContext.BaseDirectory, "src", "Scenes", "BuildStartScene.txt");
             if (File.Exists(buildScenePath)) {

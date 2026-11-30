@@ -48,6 +48,8 @@ public static class Prefab {
     /// Serializes any set of GameObject trees (roots + all descendants) to one file.
     /// Used directly by Scene; Prefab.Save wraps it with a single root.
     public static void SaveObjects (List<GameObject> roots, string path) {
+        path = Dirs.ResolveAssetWritePath(path);
+        PrepareChunkData(roots);
         PrefabContext ctx = new PrefabContext();
         List<GameObject> flat = new List<GameObject>();
         HashSet<GameObject> seen = new HashSet<GameObject>();
@@ -56,7 +58,10 @@ public static class Prefab {
         AssignWriteIds(flat, ctx);
 
         JObject json = new JObject {
-            ["Roots"] = new JArray(flat.Where(g => g.Transform.Parent == null).Select(g => ctx.WriteIds[g])),
+            // Explicit roots matter for prefab creation from a selected child: the
+            // selected object is the prefab root even while it remains parented in
+            // the source scene.
+            ["Roots"] = new JArray(roots.Where(ctx.WriteIds.ContainsKey).Select(g => ctx.WriteIds[g])),
             ["Objects"] = WriteObjects(flat, ctx),
         };
         File.WriteAllText(path, json.ToString(Formatting.Indented));
@@ -82,10 +87,10 @@ public static class Prefab {
             if (!visited.Add(gameObject)) continue;
 
             foreach (ChunksGrid grid in gameObject.Components.OfType<ChunksGrid>()) {
-                if (grid.SaveChunks) continue;
                 foreach (ChunkLayer layer in grid.Layers)
-                    foreach (List<GameObject> chunkObjects in layer.GameObjects.Values)
-                        runtimeChunks.UnionWith(chunkObjects);
+                    if (!grid.SaveChunks || layer.UsesCompactDataPack)
+                        foreach (List<GameObject> chunkObjects in layer.GameObjects.Values)
+                            runtimeChunks.UnionWith(chunkObjects);
             }
 
             foreach (Transform child in gameObject.Transform.Children)
@@ -93,6 +98,19 @@ public static class Prefab {
         }
 
         return runtimeChunks;
+    }
+
+    internal static void PrepareChunkData (List<GameObject> roots) {
+        HashSet<GameObject> visited = new HashSet<GameObject>();
+        Stack<GameObject> pending = new Stack<GameObject>(roots);
+        while (pending.Count > 0) {
+            GameObject gameObject = pending.Pop();
+            if (!visited.Add(gameObject)) continue;
+            foreach (ChunksGrid grid in gameObject.Components.OfType<ChunksGrid>())
+                grid.PrepareSave();
+            foreach (Transform child in gameObject.Transform.Children)
+                pending.Push(child.gameObject);
+        }
     }
 
     private static void Flatten (GameObject go, List<GameObject> into, HashSet<GameObject> seen, HashSet<GameObject> runtimeChunks) {

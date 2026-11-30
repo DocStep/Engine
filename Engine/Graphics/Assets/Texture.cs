@@ -88,6 +88,7 @@ public class Texture : IAsset<Texture> {
     
     /// Loads an image with options: sRGB decode, vertical flip, mipmaps.
     public static Texture LoadImage (string path, bool srgb = false, bool flipY = false, bool mips = false, bool mirrorX = false) {
+        path = Dirs.ResolveAssetPath(path);
         GL gl = Renderer.GL;
 
         Texture tex = new Texture { Name = System.IO.Path.GetFileName(path), Path = path };

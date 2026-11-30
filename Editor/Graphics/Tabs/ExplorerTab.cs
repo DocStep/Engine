@@ -1,9 +1,24 @@
 ﻿using ImGuiNET;
 
+using System.Linq;
+using Engine.Graphics;
+
 namespace Editor.Graphics;
 
 
 public class ExplorerTab : IEditorTab {
+
+    private enum CreateKind { Scene, Prefab, Material, Shader, Texture, HdrTexture, Font, Audio, Folder, Mesh }
+    private static bool _createPopupRequested;
+    private static string _createDirectory = string.Empty;
+    private static string _createName = string.Empty;
+    private static string _createExtension = string.Empty;
+    private static string? _createSource;
+    private static PrimitiveTypes _createPrimitive;
+    private static CreateKind _createKind;
+    private static string? _renamePath;
+    private static string _renameName = string.Empty;
+    private static bool _renamePopupRequested;
 
     public string Name { get; set; } = "Explorer";
     public bool isActive { get; set; } = true;
@@ -18,6 +33,8 @@ public class ExplorerTab : IEditorTab {
         EditorUI.DrawTabContext(this);
 
         DrawDirectory(Dirs.AssetsPath);
+        ImGui.InvisibleButton("##ExplorerRootDrop", new System.Numerics.Vector2(-1f, 4f));
+        DrawFolderDropTarget(Dirs.AssetsPath);
         if (ImGui.BeginPopupContextWindow("##ExplorerCreateContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) {
             DrawCreateContext(Dirs.AssetsPath);
             ImGui.EndPopup();
@@ -25,8 +42,10 @@ public class ExplorerTab : IEditorTab {
 
         if (!string.Equals(Path.GetFullPath(Dirs.Scenes), Path.GetFullPath(Path.Combine(Dirs.AssetsPath, "Scenes")), StringComparison.OrdinalIgnoreCase)) {
             bool scenesOpen = ImGui.TreeNode("Project Scenes");
+            DrawFolderDropTarget(Dirs.Scenes);
             if (ImGui.BeginPopupContextItem("##ProjectScenesContext")) {
                 DrawCreateContext(Dirs.Scenes);
+                if (ImGui.MenuItem("Rename")) QueueRename(Dirs.Scenes);
                 ImGui.EndPopup();
             }
             if (scenesOpen) {
@@ -35,6 +54,8 @@ public class ExplorerTab : IEditorTab {
             }
         }
 
+        DrawPendingPopups();
+
         ImGui.End();
     }
 
@@ -42,8 +63,10 @@ public class ExplorerTab : IEditorTab {
         foreach (var dir in Directory.GetDirectories(path)) {
             var name = Path.GetFileName(dir);
             bool open = ImGui.TreeNode(name);
+            DrawFolderDropTarget(dir);
             if (ImGui.BeginPopupContextItem($"##FolderContext_{dir}")) {
                 DrawCreateContext(dir);
+                if (ImGui.MenuItem("Rename")) QueueRename(dir);
                 ImGui.EndPopup();
             }
             if (open) {
@@ -65,6 +88,7 @@ public class ExplorerTab : IEditorTab {
 
             if (ImGui.BeginPopupContextItem($"##FileContext_{file}")) {
                 if (IsSceneFile(file) && ImGui.MenuItem("Open")) OpenScene(file);
+                if (ImGui.MenuItem("Rename")) QueueRename(file);
                 ImGui.EndPopup();
             }
 
@@ -76,25 +100,235 @@ public class ExplorerTab : IEditorTab {
         }
     }
 
+    private static void QueueCreate (string directory, CreateKind kind, string name, string extension,
+        string? source = null, PrimitiveTypes primitive = default) {
+        _createDirectory = directory;
+        _createKind = kind;
+        _createName = name;
+        _createExtension = extension;
+        _createSource = source;
+        _createPrimitive = primitive;
+        _createPopupRequested = true;
+    }
+
+    private static void QueueCreateFirstMatching (string directory, CreateKind kind, string name,
+        string extension, string sourceDirectory) {
+        string? source = Directory.Exists(sourceDirectory)
+            ? Directory.GetFiles(sourceDirectory, "*" + extension, SearchOption.AllDirectories).FirstOrDefault()
+            : null;
+        QueueCreate(directory, kind, name, extension, source);
+    }
+
+    private static void DrawPendingPopups () {
+        if (_createPopupRequested) {
+            ImGui.OpenPopup("ExplorerCreateAsset");
+            _createPopupRequested = false;
+        }
+        bool createOpen = true;
+        if (ImGui.BeginPopupModal("ExplorerCreateAsset", ref createOpen, ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted("Asset name");
+            ImGui.SetNextItemWidth(320f);
+            bool submitted = ImGui.InputText("##AssetName", ref _createName, 256,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            if (submitted || ImGui.Button("Create")) {
+                ExecuteCreate();
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+        }
+
+        if (_renamePopupRequested) {
+            ImGui.OpenPopup("ExplorerRename");
+            _renamePopupRequested = false;
+        }
+        bool renameOpen = true;
+        if (ImGui.BeginPopupModal("ExplorerRename", ref renameOpen, ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted("New name");
+            ImGui.SetNextItemWidth(320f);
+            bool submitted = ImGui.InputText("##RenameName", ref _renameName, 256,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            if (submitted || ImGui.Button("Rename")) {
+                ExecuteRename();
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) {
+                _renamePath = null;
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.EndPopup();
+        }
+    }
+
+    private static void ExecuteCreate () {
+        string name = _createName.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        switch (_createKind) {
+            case CreateKind.Scene:
+                Engine.Scene.Create(GetUniquePath(_createDirectory, name, ".json"));
+                break;
+            case CreateKind.Prefab:
+                CreatePrefabAsset(_createDirectory, name);
+                break;
+            case CreateKind.Material:
+                CreateMaterial(_createDirectory, name);
+                break;
+            case CreateKind.Shader:
+                CreateShader(_createDirectory, name);
+                break;
+            case CreateKind.Texture or CreateKind.HdrTexture or CreateKind.Font or CreateKind.Audio:
+                if (_createSource is not null)
+                    CreateCopiedAsset(_createDirectory, name, _createExtension, _createSource);
+                break;
+            case CreateKind.Folder:
+                Directory.CreateDirectory(GetUniquePath(_createDirectory, name, string.Empty));
+                break;
+            case CreateKind.Mesh:
+                CreateMesh(_createDirectory, _createPrimitive, name);
+                break;
+        }
+    }
+
+    private static void QueueRename (string path) {
+        _renamePath = path;
+        _renameName = Path.GetFileName(path);
+        _renamePopupRequested = true;
+    }
+
+    private static void ExecuteRename () {
+        if (_renamePath is null) return;
+        string name = _renameName.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+        string? parent = Path.GetDirectoryName(_renamePath);
+        if (string.IsNullOrEmpty(parent)) return;
+        string target = Path.Combine(parent, name);
+        if (!string.Equals(Path.GetFullPath(target), Path.GetFullPath(_renamePath), StringComparison.OrdinalIgnoreCase)
+            && (File.Exists(target) || Directory.Exists(target))) return;
+        try {
+            if (Directory.Exists(_renamePath)) Directory.Move(_renamePath, target);
+            else if (File.Exists(_renamePath)) File.Move(_renamePath, target);
+        } catch (Exception ex) {
+            Log.log($"Could not rename '{_renamePath}': {ex.Message}", LogType.warning);
+            return;
+        }
+        _renamePath = null;
+    }
+
     static void DrawCreateContext (string directory) {
         if (ImGui.BeginMenu("Create")) {
-            if (ImGui.MenuItem("Scene")) CreateScene(directory);
+            if (ImGui.MenuItem("Scene")) QueueCreate(directory, CreateKind.Scene, "New Scene", ".json");
+            if (ImGui.MenuItem("Prefab")) QueueCreate(directory, CreateKind.Prefab, "New Prefab", ".prefab.json");
+            if (ImGui.MenuItem("Material")) QueueCreate(directory, CreateKind.Material, "New Material", ".mat");
+            if (ImGui.MenuItem("Shader")) QueueCreate(directory, CreateKind.Shader, "New Shader", ".shader");
+            if (ImGui.MenuItem("Texture")) QueueCreate(directory, CreateKind.Texture, "New Texture", ".png",
+                Path.Combine(Dirs.Textures, "white.png"));
+            if (ImGui.MenuItem("HDR Texture")) QueueCreateFirstMatching(directory, CreateKind.HdrTexture, "New HDR Texture", ".hdr",
+                Dirs.Textures);
+            if (ImGui.MenuItem("Font")) QueueCreateFirstMatching(directory, CreateKind.Font, "New Font", ".ttf",
+                Dirs.Fonts);
+            if (ImGui.MenuItem("Audio Clip")) QueueCreateFirstMatching(directory, CreateKind.Audio, "New Audio", ".wav",
+                Path.Combine(Dirs.AssetsPath, "Sounds"));
+            if (ImGui.MenuItem("Folder")) QueueCreate(directory, CreateKind.Folder, "New Folder", string.Empty);
+
+            if (ImGui.BeginMenu("Mesh")) {
+                foreach (PrimitiveTypes primitive in Enum.GetValues<PrimitiveTypes>()) {
+                    if (!IsMeshPrimitive(primitive)) continue;
+                    if (ImGui.MenuItem(primitive.ToString()))
+                        QueueCreate(directory, CreateKind.Mesh, primitive.ToString(), ".fbx", primitive: primitive);
+                }
+                ImGui.EndMenu();
+            }
             ImGui.EndMenu();
         }
     }
 
-    static void CreateScene (string directory) {
-        Dirs.EnsureExist(directory);
-        string path = GetUniqueScenePath(directory);
-        Engine.Scene.Create(path);
+    private static void DrawFolderDropTarget (string directory) {
+        if (!ImGui.BeginDragDropTarget()) return;
+        GameObject? dragged = EditorUI.AcceptGameObjectDragPayload();
+        if (dragged is not null) CreatePrefabFromSceneObject(directory, dragged);
+        ImGui.EndDragDropTarget();
     }
 
-    static string GetUniqueScenePath (string directory) {
-        string path = Path.Combine(directory, "New Scene.json");
-        int suffix = 1;
-        while (File.Exists(path)) {
-            path = Path.Combine(directory, $"New Scene {suffix++}.json");
+    private static bool IsMeshPrimitive (PrimitiveTypes primitive) => primitive switch {
+        PrimitiveTypes.Cube or PrimitiveTypes.Sphere or PrimitiveTypes.Capsule
+            or PrimitiveTypes.Plane or PrimitiveTypes.Cylinder or PrimitiveTypes.Cone
+            or PrimitiveTypes.Torus or PrimitiveTypes.Suzanne => true,
+        _ => false,
+    };
+
+    private static void CreatePrefabAsset (string directory, string name) {
+        GameObject go = new GameObject { Name = name };
+        try {
+            string path = GetUniquePath(directory, name, ".prefab.json");
+            go.Save(path);
+        } finally {
+            // GameObject's public constructor registers with the active scene. An
+            // Explorer-created empty prefab must not leave an extra scene object.
+            go.DestroyImmediate();
         }
+    }
+
+    private static void CreatePrefabFromSceneObject (string directory, GameObject source) {
+        string path = GetUniquePath(directory, source.Name, ".prefab.json");
+        string? previousPath = source.Path;
+        source.Save(path);
+        source.Path = previousPath;
+        Log.log($"Prefab created: {path}");
+    }
+
+    private static void CreateMaterial (string directory, string name) {
+        string path = GetUniquePath(directory, name, ".mat");
+        AssetsEngine._mat_Lit.Clone().Save(path);
+    }
+
+    private static void CreateShader (string directory, string name) {
+        string path = GetUniquePath(directory, name, ".shader");
+        Shader shader = AssetsEngine._sh_Lit_Instanced.Clone(Path.GetFileNameWithoutExtension(path));
+        try {
+            shader.Save(path);
+        } finally {
+            shader.Dispose();
+        }
+    }
+
+    private static void CreateMesh (string directory, PrimitiveTypes primitive, string name) {
+        string? source = primitive switch {
+            PrimitiveTypes.Cube => Path.Combine(Dirs.Models, "Cube.fbx"),
+            PrimitiveTypes.Sphere => Path.Combine(Dirs.Models, "Sphere.fbx"),
+            PrimitiveTypes.Capsule => Path.Combine(Dirs.Models, "Capsule.fbx"),
+            PrimitiveTypes.Plane => Path.Combine(Dirs.Models, "Plane.fbx"),
+            PrimitiveTypes.Cylinder => Path.Combine(Dirs.Models, "Cylinder.fbx"),
+            PrimitiveTypes.Cone => Path.Combine(Dirs.Models, "Cone.fbx"),
+            PrimitiveTypes.Torus => Path.Combine(Dirs.Models, "Torus.fbx"),
+            PrimitiveTypes.Suzanne => Path.Combine(Dirs.Models, "Suzanne.fbx"),
+            _ => null,
+        };
+        if (source is null || !File.Exists(source)) return;
+        string path = GetUniquePath(directory, name, ".fbx");
+        File.Copy(source, path);
+    }
+
+    private static void CreateCopiedAsset (string directory, string name, string extension, string source) {
+        if (!File.Exists(source)) return;
+        string path = GetUniquePath(directory, name, extension);
+        File.Copy(source, path);
+    }
+
+    private static void CreateFolder (string directory) {
+        string path = GetUniquePath(directory, "New Folder", "");
+        Directory.CreateDirectory(path);
+    }
+
+    private static string GetUniquePath (string directory, string name, string extension) {
+        Dirs.EnsureExist(directory);
+        string safeName = string.Join("_", name.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "New Asset";
+        string path = Path.Combine(directory, safeName + extension);
+        int suffix = 1;
+        while (File.Exists(path) || Directory.Exists(path))
+            path = Path.Combine(directory, $"{safeName} {suffix++}{extension}");
         return path;
     }
 
@@ -103,7 +337,17 @@ public class ExplorerTab : IEditorTab {
     }
 
     static void OpenScene (string path) {
-        Engine.Scene.Load(Path.GetFullPath(path));
+        string fullPath = Path.GetFullPath(path);
+        try {
+            if (Engine.Scene.Load(fullPath) is null)
+                Log.log($"Scene file not found: {fullPath}", LogType.error);
+            else
+                EditorStartupScene.Remember(fullPath);
+        } catch (Exception exception) {
+            // A malformed component or missing asset should be reported in the
+            // editor instead of terminating the UI thread during a menu click.
+            Log.log($"Failed to open scene '{fullPath}': {exception.Message}", LogType.error);
+        }
     }
 
     void OnFileSelected (string path) {

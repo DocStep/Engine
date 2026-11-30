@@ -14,6 +14,8 @@ public class HierarchyTab : IEditorTab {
     private Transform? _newParent;
     private bool _hasReparentRequest;
     private GameObject? _expandOnNextFrame;
+    private string? _prefabToInstantiate;
+    private Transform? _prefabParent;
 
 
     public void Draw () {
@@ -55,6 +57,12 @@ public class HierarchyTab : IEditorTab {
                 _toRemove.Destroy(); /// adjust to your API
                 _toRemove = null;
             }
+
+            if (_prefabToInstantiate is not null) {
+                InstantiatePrefab(_prefabToInstantiate, _prefabParent);
+                _prefabToInstantiate = null;
+                _prefabParent = null;
+            }
         }
 
         ImGui.End();
@@ -90,6 +98,7 @@ public class HierarchyTab : IEditorTab {
                 QueueReparent(dragged, go.Transform);
                 _expandOnNextFrame = go;
             }
+            QueuePrefabDrop(go.Transform);
             ImGui.EndDragDropTarget();
         }
 
@@ -114,7 +123,36 @@ public class HierarchyTab : IEditorTab {
         if (!ImGui.BeginDragDropTarget()) return;
         GameObject? dragged = EditorUI.AcceptGameObjectDragPayload();
         if (dragged is not null) QueueReparent(dragged, null);
+        QueuePrefabDrop(null);
         ImGui.EndDragDropTarget();
+    }
+    private void QueuePrefabDrop (Transform? parent) {
+        string? path = EditorUI.AcceptAssetPathDragPayload();
+        if (path is null || !IsPrefabAssetPath(path)) return;
+        _prefabToInstantiate = path;
+        _prefabParent = parent;
+    }
+    public static bool IsPrefabAssetPath (string path) {
+        if (path.EndsWith(".prefab.json", StringComparison.OrdinalIgnoreCase)) return true;
+        string? directory = Path.GetDirectoryName(path);
+        return directory is not null
+            && string.Equals(Path.GetFileName(directory), "Prefabs", StringComparison.OrdinalIgnoreCase);
+    }
+    private void InstantiatePrefab (string path, Transform? parent) {
+        InstantiatePrefabAsset(path, parent);
+    }
+    public static GameObject? InstantiatePrefabAsset (string path, Transform? parent = null, Vector3? worldPosition = null) {
+        try {
+            GameObject root = Prefab.Load(Path.GetFullPath(path));
+            root.Transform.Parent = parent;
+            if (worldPosition.HasValue) root.Transform.Position = worldPosition.Value;
+            Gizmos._gizmo_Selected.UpdateSelected(root);
+            SceneManager.ActiveScene?.MarkDirty();
+            return root;
+        } catch (Exception ex) {
+            Log.log($"Failed to instantiate prefab '{path}': {ex.Message}", LogType.error);
+            return null;
+        }
     }
     private void QueueReparent (GameObject gameObject, Transform? parent) {
         _toReparent = gameObject;
@@ -138,6 +176,9 @@ public class HierarchyTab : IEditorTab {
 
         if (ImGui.BeginMenu("Primitive")) {
             foreach (PrimitiveTypes primitive in Enum.GetValues<PrimitiveTypes>()) {
+                if (primitive is PrimitiveTypes.GizmoCube or PrimitiveTypes.GizmoSphere
+                    or PrimitiveTypes.GizmoCapsule or PrimitiveTypes.GizmoPlane)
+                    continue; // editor-only wireframe handles are not scene primitives
                 if (ImGui.MenuItem(primitive.ToString())) {
                     GameObject go = new GameObject(primitive, Vector3.Zero, Vector3.Zero, Vector3.One, primitive.ToString());
                     Gizmos._gizmo_Selected.UpdateSelected(go);

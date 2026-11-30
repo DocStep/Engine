@@ -34,7 +34,7 @@ public class GizmoSelected : IDisposable {
 
     private const float _squareSize = 0.04f;
     private const float _axisLength = 0.2f;
-    private const float _arrowHeadSize = 0.2f;
+    private const float _arrowHeadSize = 0.03f;
     private const float _axisRadius = 0.02f;
     private const float _outlineWidth = 0.2f;
     private const float _alpha = 0.8f;
@@ -386,21 +386,25 @@ public class GizmoSelected : IDisposable {
         drawAxis(gizmoForward, 2, selectedPositionMode == SelectedPositionGizmoMode.Z || selectedPositionOverMode == SelectedPositionGizmoMode.Z);
 
         void drawAxis (Vector3 axis, int axisIndex, bool highlighted) {
-            Matrix4x4 axisRot = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitZ, axis));
+            // The line mesh is authored along Z, while Cone.fbx is authored with
+            // its tip along +Y. Keep independent source-axis rotations so changing
+            // the head mesh never changes the axis line orientation.
+            Matrix4x4 lineRot = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitZ, axis));
+            Matrix4x4 headRot = Matrix4x4.CreateFromQuaternion(RotationFromTo(Vector3.UnitY, axis));
             shader.SetVector3(uColor, AxisColor(axisIndex, highlighted));
             shader.SetFloat(uAlpha, _alpha);
 
             /// Line: _mesh_Line spans -1..1 along Z, so scale Z by half length and shift by half length
             Matrix4x4 lineModel = Matrix4x4.CreateScale(headSize*0.12f, headSize*0.12f, axisLen)
-                *axisRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen*0.5f);
+                *lineRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen*0.5f);
             shader.SetMatrix4x4(uModel, lineModel);
             Gizmos._mesh_Line.Draw(PrimitiveType.Lines);
 
             /// Head at the line end
             Matrix4x4 headModel = Matrix4x4.CreateScale(headSize)
-                *axisRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen);
+                *headRot*Matrix4x4.CreateTranslation(pos3 + axis*axisLen);
             shader.SetMatrix4x4(uModel, headModel);
-            Gizmos._mesh_Arrow3DHead.Draw();
+            AssetsEngine._mesh_Cone.Draw();
         }
     }
 
@@ -652,11 +656,18 @@ public class GizmoSelected : IDisposable {
             GL.Enable(EnableCap.DepthTest);
             GL.Enable(EnableCap.CullFace);
 
+            // The scene target keeps depth/stencil across the post process passes.
+            // Start with a clean stencil for this selected object.
+            GL.StencilMask(0xFF);
+            GL.Clear(ClearBufferMask.StencilBufferBit);
+
             /// Pass 1 - write object into stencil only
             GL.ColorMask(false, false, false, false);
 
             GL.DepthMask(false);
-            GL.DepthFunc(DepthFunction.Always);
+            // Only mark visible fragments. Always writes stencil through the front
+            // surface when the camera is inside a mesh, producing a filled overlay.
+            GL.DepthFunc(DepthFunction.Less);
 
             GL.CullFace(TriangleFace.Back);
 

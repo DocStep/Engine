@@ -26,7 +26,7 @@ public class HdrTexture : IAsset<HdrTexture> {
 
     public void Save (string path) {
         //Path = path;
-        Json.Write(path, this);
+        Json.Write(Dirs.ResolveAssetWritePath(path), this);
     }
 
     public static HdrTexture Load (string path, int part = 100) {

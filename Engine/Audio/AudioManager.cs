@@ -33,9 +33,14 @@ public unsafe class AudioManager {
     private int next;
 
     private readonly HashSet<uint> sources = new();
+    private readonly HashSet<uint> pauseSources = new();
     private readonly List<uint> suspended = new();
     private float master = 1f;
     private bool focused = true;
+    private bool paused;
+
+    /// <summary>Whether engine-owned looping sources are currently paused.</summary>
+    public bool IsPaused => paused;
 
     /// <summary>Global volume, 0 to 1.</summary>
     public float MasterVolume {
@@ -46,11 +51,31 @@ public unsafe class AudioManager {
         }
     }
 
-    /// <summary>Sources that must pause on unfocus. AudioSource registers itself.</summary>
-    public void Register (uint src) => sources.Add(src);
+    /// <summary>Register an engine-owned source for focus and pause handling.</summary>
+    public void Register (uint src) {
+        sources.Add(src);
+        pauseSources.Add(src);
+        if (paused) AL.SourcePause(src);
+    }
     public void Unregister (uint src) {
         sources.Remove(src);
+        pauseSources.Remove(src);
         suspended.Remove(src);
+    }
+
+    /// <summary>Pause/resume looping AudioSource components with the engine.</summary>
+    public void SetPaused (bool value) {
+        if (paused == value) return;
+        paused = value;
+        foreach (uint src in pauseSources) {
+            if (paused) {
+                AL.GetSourceProperty(src, GetSourceInteger.SourceState, out int state);
+                if (state == (int)SourceState.Playing) AL.SourcePause(src);
+            } else if (focused) {
+                AL.GetSourceProperty(src, GetSourceInteger.SourceState, out int state);
+                if (state == (int)SourceState.Paused) AL.SourcePlay(src);
+            }
+        }
     }
 
     /// <summary>Call once per frame with the camera transform.</summary>
@@ -77,14 +102,14 @@ public unsafe class AudioManager {
         AL.SourcePlay(src);
     }
 
-
     /// <summary>Call from the window FocusChanged event. Mutes and pauses while unfocused.</summary>
     public void SetFocused (bool focused) {
         if (this.focused == focused) return;
 
         this.focused = focused;
         if (this.focused) {
-            foreach (uint s in suspended) AL.SourcePlay(s);
+            if (!paused)
+                foreach (uint s in suspended) AL.SourcePlay(s);
             suspended.Clear();
             AL.SetListenerProperty(ListenerFloat.Gain, master);
         } else {
@@ -101,8 +126,12 @@ public unsafe class AudioManager {
     }
 
     public void Shutdown () {
-        foreach (uint s in pool) AL.DeleteSource(s);
+        foreach (uint s in sources) {
+            AL.SourceStop(s);
+            AL.DeleteSource(s);
+        }
         sources.Clear();
+        pauseSources.Clear();
         suspended.Clear();
         ALC.MakeContextCurrent(null);
         ALC.DestroyContext(context);

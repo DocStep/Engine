@@ -79,6 +79,10 @@ public class Shader : IAsset<Shader> {
 
     }
 
+    /// Creates a new shader asset using the same source pair. The editor uses this
+    /// when creating a shader from the Explorer without exposing source paths.
+    public Shader Clone (string name) => new Shader(VertexSourcePath, FragmentSourcePath, name, isLit);
+
     /*public Shader (Shader shader) : this(shader._vertexSource, shader._fragmentSource, shader.Name + " (copy)") {
         pass = shader.pass;
         depthTest = shader.depthTest;
@@ -519,7 +523,7 @@ public class Shader : IAsset<Shader> {
 
     public void Save (string path) {
         Path = path;
-        Json.Write(path, this);
+        Json.Write(Dirs.ResolveAssetWritePath(path), this);
     }
 
     public static Shader? Load (string path, int part = 100) {

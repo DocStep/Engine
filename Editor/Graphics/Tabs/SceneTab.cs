@@ -18,6 +18,13 @@ public class SceneTab : IEditorTab {
         Vector2 sceneAvail = EditorUI.Instance.UpdateAvail();
         ImGui.Image((IntPtr)Engine.Graphics.Renderer.Instance.PostProcess.OutputTexture, sceneAvail, new Vector2(0, 1), new Vector2(1, 0));
 
+        if (ImGui.BeginDragDropTarget()) {
+            string? path = EditorUI.AcceptAssetPathDragPayload();
+            if (path is not null && HierarchyTab.IsPrefabAssetPath(path))
+                HierarchyTab.InstantiatePrefabAsset(path, worldPosition: CameraEditor.Instance?.cameraOrbitCenterPos ?? Vector3.Zero);
+            ImGui.EndDragDropTarget();
+        }
+
         EditorUI.Instance.UpdateSceneRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
         EditorUI.Instance.UpdateUIHovered(ImGui.IsItemHovered());
 

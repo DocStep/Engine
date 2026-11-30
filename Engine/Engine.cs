@@ -176,6 +176,7 @@ public class Engine : IDisposable {
         }
 
         Time.isPaused = EngineState == EngineStates.Paused;
+        Audio.AudioManager.Instance?.SetPaused(Time.isPaused);
         Time.Update(dt);
 
         if (EngineState == EngineStates.Ready) {

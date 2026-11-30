@@ -172,7 +172,7 @@ public class Material : IAsset<Material>, IOnLoaded {
         Prune(textures);
 
         Path = path;
-        Json.Write(path, this);
+        Json.Write(Dirs.ResolveAssetWritePath(path), this);
     }
     public void Save () => Save(Path ?? $"Assets/Materials/{Name}.json");
     private void Prune<T> (Dictionary<string, T> dict) {

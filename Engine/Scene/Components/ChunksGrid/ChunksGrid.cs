@@ -64,6 +64,10 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
         _targetCenter = Center;
         RebuildLayerOrder();
         RestoreSavedChunks();
+        // Queue the initial set immediately. This matters in the editor, where
+        // the engine can be paused and no regular IUpdate tick may run after a
+        // scene reload.
+        UpdateCenter(Center);
 
         de_ChunksLoaded += save;
     }
@@ -71,6 +75,19 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
     public void OnLoaded () {
         foreach (ChunkLayer layer in Layers)
             layer.OnLoaded();
+    }
+
+    /// Gives compact-data layers a chance to flush loaded chunks before a scene
+    /// or prefab is serialized. The operation is synchronous by design: callers
+    /// are already on an explicit save path and must not race scene serialization.
+    public void PrepareSave () {
+        foreach (ChunkLayer layer in Layers) {
+            if (!layer.UsesCompactDataPack) continue;
+            foreach (Vector2Int coord in new List<Vector2Int>(layer.States.Keys)) {
+                if (layer.GetState(coord) != ChunkState.Ready) continue;
+                layer.RunSave(coord).GetAwaiter().GetResult();
+            }
+        }
     }
 
     private void RestoreSavedChunks () {
@@ -197,6 +214,8 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
 
         foreach (ChunkLayer layer in _unloadOrder) {
             foreach (Vector2Int coord in new List<Vector2Int>(layer.States.Keys)) {
+                if (layer.UsesCompactDataPack && layer.GetState(coord) == ChunkState.Ready)
+                    layer.RunSave(coord).GetAwaiter().GetResult();
                 layer.RunUnload(coord).GetAwaiter().GetResult();
                 layer.States.Remove(coord);
                 de_ChunkUnloaded?.Invoke(layer, coord);
@@ -340,6 +359,8 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
 
     private void TaskStart (ChunkTask task) {
         ChunkLayer layer = task.Layer;
+        if (task.Type == ChunkTaskType.Unload && layer.UsesCompactDataPack)
+            layer.RunSave(task.Coord).GetAwaiter().GetResult();
         layer.States[task.Coord] = task.Type switch {
             ChunkTaskType.Load => ChunkState.Loading,
             ChunkTaskType.Save => ChunkState.Saving,

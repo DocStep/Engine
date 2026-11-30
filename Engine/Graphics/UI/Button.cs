@@ -3,7 +3,7 @@
 namespace Engine.Graphics.UI;
 
 
-public class Button : Component, IUpdate {
+public class Button : Component, IUpdate, IUpdateAtFreeze {
 
     [Hide][JsonIgnore] public Action? de_Clicked = null;
 
@@ -41,5 +41,6 @@ public class Button : Component, IUpdate {
         if (_image is not null)
             _image.Tint = _pressed ? TintPressed : _hovered ? TintHover : TintNormal;
     }
+    void IUpdateAtFreeze.Update () => Update();
 
 }

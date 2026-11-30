@@ -8,7 +8,7 @@ public enum GridConstraint { Flexible, FixedColumnCount, FixedRowCount }
 public enum GridAlignment { UpperLeft, UpperCenter, UpperRight, MiddleLeft, MiddleCenter, MiddleRight, LowerLeft, LowerCenter, LowerRight }
 
 
-public class GridUI : UIRenderingElement, IUpdate {
+public class GridUI : UIRenderingElement, IUpdate, IUpdateAtFreeze {
 
     public Vector2 CellSize { get; set; } = new Vector2(200f, 50f);
     public Vector2 Spacing { get; set; } = new Vector2(10f, 10f);
@@ -29,6 +29,7 @@ public class GridUI : UIRenderingElement, IUpdate {
     public void Update () {
         Layout();
     }
+    void IUpdateAtFreeze.Update () => Update();
 
     public void Layout () {
         List<RectTransform> children = new();

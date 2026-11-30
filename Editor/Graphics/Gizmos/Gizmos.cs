@@ -181,7 +181,9 @@ public static class Gizmos {
         Material material = _mat_GizmoGrid;
         Shader shader = material.shader;
         shader.Use();
-        SetUniforms(shader, depthTest: true, depthWrite: true);
+        // The grid is a transparent overlay; it must not replace scene depth or
+        // subsequent gizmo axes will be clipped/fragmented by the grid plane.
+        SetUniforms(shader, depthTest: true, depthWrite: false);
         material.Apply();
 
         Matrix4x4 model = Matrix4x4.CreateTranslation(new Vector3(pos.X - pos.X%(1f/Constants._gridDivisionScale),
@@ -205,7 +207,7 @@ public static class Gizmos {
         Material material = _mat_GizmoAxisLine;
         Shader shader = material.shader;
         shader.Use();
-        SetUniforms(shader, depthTest: true, depthWrite: true);
+        SetUniforms(shader, depthTest: true, depthWrite: false);
         material.Apply();
 
         GL.DepthRange(0, 0.99999f);

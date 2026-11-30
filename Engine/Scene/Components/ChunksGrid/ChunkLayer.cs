@@ -17,6 +17,11 @@ public abstract class ChunkLayer {
     public virtual List<Type> Dependencies { get; } = [];
     public float Radius = 64f; /// own radius against the grid's shared shape (IsCircle)
 
+    /// Layers such as terrain can persist their generated chunk payload in a
+    /// compact sidecar pack instead of embedding every generated GameObject in a
+    /// scene JSON file.
+    public virtual bool UsesCompactDataPack => false;
+
     [JsonIgnore] public string ChunkObjectNamePrefix => Name + ":";
 
     public void OnLoaded () {

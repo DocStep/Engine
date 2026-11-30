@@ -8,6 +8,10 @@ public enum PrimitiveTypes {
     Sphere,
     Capsule,
     Plane,
+    Cylinder,
+    Cone,
+    Torus,
+    Suzanne,
 
     GizmoCube,
     GizmoSphere,
@@ -64,6 +68,18 @@ public class GameObject : IDisposable, IAsset<GameObject> {
             case PrimitiveTypes.Plane:
                 mesh.Mesh = AssetsEngine._mesh_Plane;
                 //AddComponent<PhysicsComponent>();
+                break;
+            case PrimitiveTypes.Cylinder:
+                mesh.Mesh = AssetsEngine._mesh_Cylinder;
+                break;
+            case PrimitiveTypes.Cone:
+                mesh.Mesh = AssetsEngine._mesh_Cone;
+                break;
+            case PrimitiveTypes.Torus:
+                mesh.Mesh = AssetsEngine._mesh_Torus;
+                break;
+            case PrimitiveTypes.Suzanne:
+                mesh.Mesh = AssetsEngine._mesh_Suzanne;
                 break;
 
             /// <> <!>

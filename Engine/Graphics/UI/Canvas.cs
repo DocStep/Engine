@@ -3,7 +3,7 @@
 namespace Engine.Graphics.UI;
 
 
-public class Canvas : Component, IUpdate {
+public class Canvas : Component, IUpdate, IUpdateAtFreeze {
 
     [Hide][JsonIgnore] private RectTransform rect = null!;
     [Hide][JsonIgnore] public RectTransform Rect => rect;
@@ -22,6 +22,7 @@ public class Canvas : Component, IUpdate {
         SyncScreenSize();
         CollectChildren(gameObject.Transform);
     }
+    void IUpdateAtFreeze.Update () => Update();
     private void SyncScreenSize () {
         rect.Size = new Vector2(Renderer.Instance.Width, Renderer.Instance.Height);
     }

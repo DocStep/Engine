@@ -24,8 +24,8 @@ public class Image : UIRenderingElement {
 
     [Hide][JsonIgnore] private static Mesh? _sharedQuad = null;
     public string TexturePath = "";
-    private Texture? _texture;
-    private string? _loadedTexturePath;
+    [Hide][JsonIgnore] private Texture? _texture;
+    [Hide][JsonIgnore] private string? _loadedTexturePath;
     [Hide][JsonIgnore] public Texture? Texture {
         get => _texture;
         set {
@@ -35,7 +35,7 @@ public class Image : UIRenderingElement {
             Material.textureId = value.Handle;
         }
     }
-    [JsonIgnore] public MaterialUI Material = null!;
+    [Hide][JsonIgnore] public MaterialUI Material = null!;
 
 
     public override void OnAdd () {

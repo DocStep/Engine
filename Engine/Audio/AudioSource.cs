@@ -21,29 +21,53 @@ public class AudioSource : Component {
 
     uint src;
     AL al = null!;
+    AudioManager? manager;
     bool ownsClipReference;
+    bool initialized;
 
     [Hide, JsonIgnore]
     public bool IsPlaying {
         get {
+            if (!initialized) return false;
             al.GetSourceProperty(src, GetSourceInteger.SourceState, out int s);
             return s == (int)SourceState.Playing;
         }
     }
 
     public override void OnAdd () {
-        al = AudioManager.Instance.AL;
-        src = al.GenSource();
+        try {
+            manager = AudioManager.Instance ?? new AudioManager();
+            al = manager.AL;
+            src = al.GenSource();
+            manager.Register(src);
+            initialized = true;
 
-        if (Clip is null && !string.IsNullOrEmpty(ClipPath)) {
-            Clip = Assets.Load<AudioClip>(ClipPath);
-            ownsClipReference = Clip is not null;
+            if (Clip is null && !string.IsNullOrEmpty(ClipPath)) {
+                Clip = Assets.Load<AudioClip>(ClipPath);
+                ownsClipReference = Clip is not null;
+            }
+            Apply();
+            if (PlayOnAdd && !manager.IsPaused) Play();
+        } catch (Exception exception) {
+            Log.log($"Audio source could not start: {exception.Message}", LogType.warning);
+            if (initialized) {
+                manager?.Unregister(src);
+                al.SourceStop(src);
+                al.SetSourceProperty(src, SourceInteger.Buffer, 0);
+                al.DeleteSource(src);
+            }
+            if (ownsClipReference) {
+                Assets.Unload<AudioClip>(ClipPath);
+                Clip = null;
+                ownsClipReference = false;
+            }
+            initialized = false;
         }
-        Apply();
-        if (PlayOnAdd) Play();
     }
 
     public override void OnRemove () {
+        if (!initialized) return;
+        manager?.Unregister(src);
         al.SourceStop(src);
         al.SetSourceProperty(src, SourceInteger.Buffer, 0);
         al.DeleteSource(src);
@@ -52,25 +76,27 @@ public class AudioSource : Component {
             Clip = null;
             ownsClipReference = false;
         }
+        initialized = false;
     }
 
     public void Play () {
-        if (Clip == null) return;
+        if (!initialized || Clip == null || manager?.IsPaused == true) return;
         al.SourceStop(src);
         al.SetSourceProperty(src, SourceInteger.Buffer, (int)Clip.Buffer);
         Apply();
         al.SourcePlay(src);
     }
 
-    public void Pause () => al.SourcePause(src);
-    public void Stop () => al.SourceStop(src);
+    public void Pause () { if (initialized) al.SourcePause(src); }
+    public void Stop () { if (initialized) al.SourceStop(src); }
 
     public void Update () {
-        if (!Enabled) return;
+        if (!initialized || !Enabled) return;
         Apply();
     }
 
     void Apply () {
+        if (!initialized) return;
         var p = gameObject.Transform.Position;
         al.SetSourceProperty(src, SourceBoolean.SourceRelative, !Spatial);
         al.SetSourceProperty(src, SourceVector3.Position, Spatial ? p.X : 0f, Spatial ? p.Y : 0f, Spatial ? -p.Z : 0f); // LH to OpenAL RH

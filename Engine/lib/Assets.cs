@@ -37,10 +37,33 @@ public static class Assets {
     /// fullPath is only ever used for the actual file read, relativePath is what gets stored on
     /// the asset and used as the cache key, so identity stays portable across machines.
     static (string fullPath, string relativePath) ResolvePath (string path) {
-        if (Path.IsPathRooted(path)) {
-            return (path, Path.GetRelativePath(AppContext.BaseDirectory, path));
+        if (Path.IsPathRooted(path))
+            return (path, CanonicalRelativePath(path));
+
+        if (IsSrcPath(path)) {
+            string relative = path.Length == 3 ? string.Empty : path[4..];
+            return (Path.Combine(Dirs.AssetsPath, relative), NormalizeSrcPath(path));
         }
+
         return (Path.Combine(AppContext.BaseDirectory, path), path);
+    }
+
+    static bool IsSrcPath (string path) =>
+        path.Equals("src", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("src/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("src\\", StringComparison.OrdinalIgnoreCase);
+
+    static string NormalizeSrcPath (string path) => "src/" + (path.Length > 3 ? path[4..].Replace('\\', '/') : string.Empty);
+
+    static string CanonicalRelativePath (string fullPath) {
+        string assetsRoot = Path.GetFullPath(Dirs.AssetsPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string normalizedFullPath = Path.GetFullPath(fullPath);
+        if (normalizedFullPath.StartsWith(assetsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalizedFullPath, assetsRoot, StringComparison.OrdinalIgnoreCase)) {
+            string relative = Path.GetRelativePath(assetsRoot, normalizedFullPath).Replace('\\', '/');
+            return relative == "." ? "src" : "src/" + relative;
+        }
+        return Path.GetRelativePath(AppContext.BaseDirectory, normalizedFullPath).Replace('\\', '/');
     }
 
     static string[] GetExtensions (Type assetType) {
@@ -68,7 +91,7 @@ public static class Assets {
                 }
             }
         }
-        return (fullPath, Path.GetRelativePath(AppContext.BaseDirectory, fullPath));
+        return (fullPath, CanonicalRelativePath(fullPath));
     }
 
     public static bool SupportsAssetPath (Type assetType, string path) {
