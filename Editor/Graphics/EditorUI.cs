@@ -55,6 +55,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     private static int _depth = 0;
     private const int maxDepth = 32;
 
+    /// <summary>Per-frame cap on reflected nodes so a pathological object graph cannot stall the editor.</summary>
+    private static int _nodeBudget = maxNodesPerFrame;
+    private const int maxNodesPerFrame = 20000;
+    private static bool _budgetWarned;
+
     public bool isUIClick { get; private set; } = false;
     private bool _docked = false;
     //private bool _dockBuilt = false;
@@ -107,6 +112,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     public void Draw () {
         if (_isClosing) return;
+
+        _depth = 0;
+        _nodeBudget = maxNodesPerFrame;
+        _budgetWarned = false;
+        _visiting.Clear();
 
         /// Switch to the real backbuffer for ImGui — dockspace, panels, and the Scene image itself
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
@@ -362,21 +372,40 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     }
 
     public static void DrawObject (object target, IEnumerable<Attribute>? attributes = null) {
-        ImGui.PushID(target.GetHashCode());
-
-        bool isCollection = target is IList or IDictionary
-            && target is not (Vector2 or Vector3 or Vector4 or Quaternion);
-
-        if (isCollection) {
-            string? type = target.GetType().FullName;
-            if (type is not null) 
-                DrawLabel(type, target, attributes);
-        } else {
-            foreach (MemberInfo member in GetMembersInOrder(target.GetType()))
-                DrawMember(target, member);
+        if (_nodeBudget <= 0) {
+            if (!_budgetWarned) {
+                _budgetWarned = true;
+                ImGui.TextDisabled("[inspector truncated: object graph too large]");
+            }
+            return;
         }
 
-        ImGui.PopID();
+        /// Native handles and reflection types form huge cyclic graphs — never walk the same reference twice.
+        if (!_visiting.Add(target)) {
+            ImGui.TextDisabled("[cycle]");
+            return;
+        }
+
+        _nodeBudget--;
+        try {
+            ImGui.PushID(target.GetHashCode());
+
+            bool isCollection = target is IList or IDictionary
+                && target is not (Vector2 or Vector3 or Vector4 or Quaternion);
+
+            if (isCollection) {
+                string? type = target.GetType().FullName;
+                if (type is not null) 
+                    DrawLabel(type, target, attributes);
+            } else {
+                foreach (MemberInfo member in GetMembersInOrder(target.GetType()))
+                    DrawMember(target, member);
+            }
+
+            ImGui.PopID();
+        } finally {
+            _visiting.Remove(target);
+        }
     }
     public static void DrawObject (Type staticType) {
         ImGui.PushID(staticType.GetHashCode());
@@ -506,6 +535,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         float step = valueStep;
         bool isRaw = false;
         bool isColor = false;
+        Engine.Range? range = null;
 
         if (attributes is not null) {
             Attribute[] attrs = attributes as Attribute[] ?? attributes.ToArray();
@@ -522,6 +552,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
             isRaw = attrs.OfType<Raw>().Any();
             isColor = attrs.OfType<DrawColor>().Any();
+            range = attrs.OfType<Engine.Range>().FirstOrDefault();
 
             if (attrs.OfType<Separator>().Any()) ImGui.Separator();
         }
@@ -551,7 +582,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 if (ImGui.DragInt(label, ref temp_i)) result = (long)temp_i;
                 break;
             case float f:
-                if (ImGui.DragFloat(label, ref f, step, 0, 0, "%.2f")) result = f;
+                if (range is not null) {
+                    if (ImGui.SliderFloat(label, ref f, range.Min, range.Max, "%.2f")) result = f;
+                } else if (ImGui.DragFloat(label, ref f, step, 0, 0, "%.2f")) result = f;
                 break;
             case double d:
                 float temp_f = (float)d;

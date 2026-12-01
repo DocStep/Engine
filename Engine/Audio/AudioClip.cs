@@ -1,10 +1,11 @@
-﻿using Silk.NET.OpenAL;
+﻿using NLayer;
+using Silk.NET.OpenAL;
 using Newtonsoft.Json;
 
 namespace Engine.Audio;
 
 
-/// <summary>Decoded PCM data uploaded to an OpenAL buffer.</summary>
+/// <summary>Decoded PCM data (WAV or MP3) uploaded to an OpenAL buffer.</summary>
 public class AudioClip : IAsset<AudioClip> {
 
     public string Name { get; set; } = "";
@@ -23,9 +24,11 @@ public class AudioClip : IAsset<AudioClip> {
     public static AudioClip? Load (string path, int part = 100) {
         if (!File.Exists(path)) return null;
 
-        var (data, channels, rate) = ReadWavPcm16(path);
+        var (data, channels, rate) = System.IO.Path.GetExtension(path).Equals(".mp3", StringComparison.OrdinalIgnoreCase)
+            ? ReadMp3Pcm16(path)
+            : ReadWavPcm16(path);
         var format = channels == 1 ? BufferFormat.Mono16 : BufferFormat.Stereo16;
-        var al = AudioManager.Instance.AL;
+        var al = AudioManager.EnsureCreated().AL;
 
         uint buf = al.GenBuffer();
         unsafe {
@@ -98,10 +101,27 @@ public class AudioClip : IAsset<AudioClip> {
         return (pcm, channels, rate);
     }
 
+    /// <summary>Decodes MP3 to 16-bit PCM using NLayer.</summary>
+    static (short[] data, int channels, int sampleRate) ReadMp3Pcm16 (string path) {
+        using var mp3 = new MpegFile(path);
+        int channels = mp3.Channels;
+        int rate = mp3.SampleRate;
+        if (channels <= 0 || rate <= 0) throw new Exception("Invalid MP3: " + path);
+
+        var pcm = new List<short>(1 << 18);
+        var buffer = new float[4096];
+        int read;
+        while ((read = mp3.ReadSamples(buffer, 0, buffer.Length)) > 0) {
+            for (int i = 0; i < read; i++)
+                pcm.Add((short)Math.Clamp(buffer[i]*short.MaxValue, short.MinValue, short.MaxValue));
+        }
+        return (pcm.ToArray(), channels, rate);
+    }
+
     public void Dispose () {
         if (disposed) return;
         disposed = true;
-        AudioManager.Instance.AL.DeleteBuffer(Buffer);
+        if (AudioManager.Instance is not null) AudioManager.Instance.AL.DeleteBuffer(Buffer);
         GC.SuppressFinalize(this);
     }
 

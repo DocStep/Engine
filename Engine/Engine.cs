@@ -113,6 +113,7 @@ public class Engine : IDisposable {
         Physics.CreateSingleton();
         ComponentsManager.CreateSingleton();
         SceneManager.CreateSingleton();
+        Audio.AudioManager.EnsureCreated();
 
         Log.log($"===== Hook Layer =====", LogType.system);
 
@@ -280,6 +281,7 @@ public class Engine : IDisposable {
     }
 
     public void Dispose () {
+        Audio.AudioManager.Instance?.Shutdown();
         Windows.Window?.Dispose();
     }
 

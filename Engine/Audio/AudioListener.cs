@@ -21,7 +21,7 @@ public class AudioListener : Component, IUpdate {
         if (Active != this || !Enabled) return;
 
         var t = gameObject.Transform;
-        AudioManager.Instance.UpdateListener(t.Position, t.Forward, t.Up);
+        AudioManager.Instance?.UpdateListener(t.Position, t.Forward, t.Up);
     }
 
 }

@@ -74,7 +74,7 @@ public static class Assets {
         if (assetType == typeof(Graphics.HdrTexture)) return [".hdr", ".hdrf"];
         if (assetType == typeof(Graphics.ShaderRaw)) return [".shader", ".glsl", ".vert", ".frag"];
         if (assetType == typeof(Graphics.UI.FontRaw)) return [".ttf"];
-        if (assetType == typeof(Audio.AudioClip)) return [".wav"];
+        if (assetType == typeof(Audio.AudioClip)) return [".wav", ".mp3"];
         if (assetType == typeof(Scene) || assetType == typeof(GameObject)) return [".json"];
         return [];
     }

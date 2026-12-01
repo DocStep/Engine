@@ -17,15 +17,19 @@ public unsafe class AudioManager {
             sources.Add(pool[i]);
         }
 
-        Windows.Window.FocusChanged += AudioManager.Instance.SetFocused;
+        if (Windows.Window is not null) Windows.Window.FocusChanged += SetFocused;
     }
 
     public static AudioManager Instance = null!;
 
-    public readonly AL AL = null!;
-    public readonly ALContext ALC = null!;
+    /// <summary>Returns the active manager, creating one on first use.</summary>
+    public static AudioManager EnsureCreated () {
+        if (Instance is null) new AudioManager();
+        return Instance;
+    }
 
-    public static bool MuteOnUnfocus = true;
+    [Hide] public readonly AL AL = null!;
+    [Hide] public readonly ALContext ALC = null!;
 
     private Device* device;
     private Context* context;
@@ -34,24 +38,37 @@ public unsafe class AudioManager {
 
     private readonly HashSet<uint> sources = new();
     private readonly HashSet<uint> pauseSources = new();
-    private readonly List<uint> suspended = new();
     private float master = 1f;
     private bool focused = true;
     private bool paused;
+    private bool muteWhenUnfocused = true;
+    private float unfocusedVolume = 0.5f;
 
     /// <summary>Whether engine-owned looping sources are currently paused.</summary>
     public bool IsPaused => paused;
 
+    /// <summary>Duck the listener instead of pausing sources when the window loses focus.</summary>
+    public bool MuteWhenUnfocused {
+        get => muteWhenUnfocused;
+        set { muteWhenUnfocused = value; ApplyListenerGain(); }
+    }
+
+    /// <summary>Listener gain multiplier while the window is unfocused, 0 to 1.</summary>
+    public float UnfocusedVolume {
+        get => unfocusedVolume;
+        set { unfocusedVolume = Math.Clamp(value, 0f, 1f); ApplyListenerGain(); }
+    }
+
     /// <summary>Global volume, 0 to 1.</summary>
     public float MasterVolume {
         get => master;
-        set {
-            master = value;
-            if (focused) AL.SetListenerProperty(ListenerFloat.Gain, master);
-        }
+        set { master = Math.Clamp(value, 0f, 1f); ApplyListenerGain(); }
     }
 
-    /// <summary>Register an engine-owned source for focus and pause handling.</summary>
+    /// <summary>Last position passed to <see cref="UpdateListener"/>.</summary>
+    public Vector3 ListenerPosition { get; private set; }
+
+    /// <summary>Register an engine-owned source for pause handling.</summary>
     public void Register (uint src) {
         sources.Add(src);
         pauseSources.Add(src);
@@ -60,7 +77,6 @@ public unsafe class AudioManager {
     public void Unregister (uint src) {
         sources.Remove(src);
         pauseSources.Remove(src);
-        suspended.Remove(src);
     }
 
     /// <summary>Pause/resume looping AudioSource components with the engine.</summary>
@@ -68,18 +84,18 @@ public unsafe class AudioManager {
         if (paused == value) return;
         paused = value;
         foreach (uint src in pauseSources) {
+            AL.GetSourceProperty(src, GetSourceInteger.SourceState, out int state);
             if (paused) {
-                AL.GetSourceProperty(src, GetSourceInteger.SourceState, out int state);
                 if (state == (int)SourceState.Playing) AL.SourcePause(src);
-            } else if (focused) {
-                AL.GetSourceProperty(src, GetSourceInteger.SourceState, out int state);
-                if (state == (int)SourceState.Paused) AL.SourcePlay(src);
+            } else if (state == (int)SourceState.Paused) {
+                AL.SourcePlay(src);
             }
         }
     }
 
     /// <summary>Call once per frame with the camera transform.</summary>
     public void UpdateListener (Vector3 pos, Vector3 forward, Vector3 up) {
+        ListenerPosition = pos;
         AL.SetListenerProperty(ListenerVector3.Position, pos.X, pos.Y, -pos.Z);
         float* ori = stackalloc float[6] { forward.X, forward.Y, -forward.Z, up.X, up.Y, -up.Z };
         AL.SetListenerProperty(ListenerFloatArray.Orientation, ori);
@@ -88,13 +104,14 @@ public unsafe class AudioManager {
 
     /// <summary>Fire-and-forget one-shot. Steals the oldest source when the pool is full.</summary>
     public void PlayOneShot (AudioClip clip, Vector3 position, float volume = 1f, float pitch = 1f) {
-        if (!focused) return;
+        if (paused) return;
 
         uint src = pool[next];
         next = (next + 1) % pool.Length;
 
         AL.SourceStop(src);
         AL.SetSourceProperty(src, SourceInteger.Buffer, (int)clip.Buffer);
+        AL.SetSourceProperty(src, SourceBoolean.SourceRelative, false);
         AL.SetSourceProperty(src, SourceVector3.Position, position.X, position.Y, -position.Z); // LH to OpenAL RH
         AL.SetSourceProperty(src, SourceFloat.Gain, volume);
         AL.SetSourceProperty(src, SourceFloat.Pitch, pitch);
@@ -102,40 +119,30 @@ public unsafe class AudioManager {
         AL.SourcePlay(src);
     }
 
-    /// <summary>Call from the window FocusChanged event. Mutes and pauses while unfocused.</summary>
+    /// <summary>Call from the window FocusChanged event. Ducks the listener while unfocused.</summary>
     public void SetFocused (bool focused) {
         if (this.focused == focused) return;
-
         this.focused = focused;
-        if (this.focused) {
-            if (!paused)
-                foreach (uint s in suspended) AL.SourcePlay(s);
-            suspended.Clear();
-            AL.SetListenerProperty(ListenerFloat.Gain, master);
-        } else {
-            if (!MuteOnUnfocus) return;
+        ApplyListenerGain();
+    }
 
-            AL.SetListenerProperty(ListenerFloat.Gain, 0f);
-            foreach (uint s in sources) {
-                AL.GetSourceProperty(s, GetSourceInteger.SourceState, out int state);
-                if (state != (int)SourceState.Playing) continue;
-                AL.SourcePause(s);
-                suspended.Add(s);
-            }
-        }
+    void ApplyListenerGain () {
+        float gain = focused || !muteWhenUnfocused ? master : master*unfocusedVolume;
+        AL.SetListenerProperty(ListenerFloat.Gain, gain);
     }
 
     public void Shutdown () {
+        if (Windows.Window is not null) Windows.Window.FocusChanged -= SetFocused;
         foreach (uint s in sources) {
             AL.SourceStop(s);
             AL.DeleteSource(s);
         }
         sources.Clear();
         pauseSources.Clear();
-        suspended.Clear();
         ALC.MakeContextCurrent(null);
         ALC.DestroyContext(context);
         ALC.CloseDevice(device);
+        Instance = null!;
     }
 
 }

@@ -251,9 +251,8 @@ vec2 VogelDisk(int i, int n, float phi)
 }
 
 // 0 = lit, 1 = fully in shadow.
-// Rotated Vogel-disk PCF (hardware 2x2 compare per tap) + receiver-plane depth bias:
-// every tap compares against the depth of the receiver's own plane at that tap, so the
-// kernel no longer self-shadows on slopes and no big slope-scaled bias is needed.
+// Rotated Vogel-disk PCF (hardware 2x2 comparison per tap) + normal offset and slope-scaled depth bias.
+// The receiver position is pushed along the normal, while the depth bias increases at grazing angles.
 float ShadowFactor (vec3 N, vec3 L) {
     float NdotL = clamp(dot(N, L), 0.0, 1.0);
     float sinT = sqrt(1.0 - NdotL*NdotL);
