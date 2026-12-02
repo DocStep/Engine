@@ -427,3 +427,21 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Editor/runtime state (regenerated, machine-local)
+EditorTabs.ini
+RditorTabs.ini
+imgui.ini
+
+# Blender autosave backup
+*.blend1
+
+# Scratch build artifacts
+ScratchInspect/
+
+# Scratch prompt dump
+prompt.md
+/Engine.cs
