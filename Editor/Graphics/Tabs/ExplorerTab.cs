@@ -339,8 +339,10 @@ public class ExplorerTab : IEditorTab {
     static void OpenScene (string path) {
         string fullPath = Path.GetFullPath(path);
         try {
+            /// Scene.Load already logs why a scene could not be read; returning null also
+            /// covers a missing file.
             if (Engine.Scene.Load(fullPath) is null)
-                Log.log($"Scene file not found: {fullPath}", LogType.error);
+                Log.log($"Could not open scene: {fullPath}", LogType.error);
             else
                 EditorStartupScene.Remember(fullPath);
         } catch (Exception exception) {
