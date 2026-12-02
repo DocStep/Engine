@@ -184,11 +184,16 @@ public class Engine : IDisposable {
             Time.accumulator += Time.deltaTime;
 
             Update();
-            while (Time.fixedDeltaTime <= Time.accumulator) {
+            /// A frame after a hitch, breakpoint or slow load can accumulate seconds of time.
+            /// Running every pending fixed step in that one frame multiplies the stall (the
+            /// classic fixed-step spiral of death), so cap the catch-up and drop the surplus.
+            const int maxFixedStepsPerFrame = 8;
+            for (int step = 0; Time.fixedDeltaTime <= Time.accumulator && step < maxFixedStepsPerFrame; step++) {
                 Time.FixedUpdateStep();
                 FixedUpdate();
                 Time.accumulator -= Time.fixedDeltaTime;
             }
+            if (Time.fixedDeltaTime <= Time.accumulator) Time.accumulator = 0d;
         } else {
             de_UpdateAlways?.Invoke();
         }

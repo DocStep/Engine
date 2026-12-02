@@ -16,6 +16,10 @@ public static class WindowInput {
     private static HashSet<Keys> previous = new HashSet<Keys>();
     private static float wheelDelta = 0f;
 
+    /// Cached once — Enum.GetValues<T>() allocates a new array on every call.
+    private static readonly Silk.NET.Input.Key[] allKeys = System.Enum.GetValues<Silk.NET.Input.Key>();
+    private static readonly Silk.NET.Input.MouseButton[] allMouseButtons = System.Enum.GetValues<Silk.NET.Input.MouseButton>();
+
     private static Vector2 lastMousePos;
     private static bool firstMouseSample = true;
 
@@ -56,11 +60,14 @@ public static class WindowInput {
     public static void Update () {
         if (Windows.Window.IsClosing) return;
 
-        previous = new HashSet<Keys>(current);
+        /// Swap the buffers instead of copying: the old set becomes the new `current`
+        /// (and is cleared), while its contents stay available as `previous`.
+        (previous, current) = (current, previous);
         current.Clear();
 
         if (keyboard is not null) {
-            foreach (Silk.NET.Input.Key key in System.Enum.GetValues<Silk.NET.Input.Key>()) {
+            for (int k = 0; k < allKeys.Length; k++) {
+                Silk.NET.Input.Key key = allKeys[k];
                 Keys mapped = InputKeyMap.FromKey(key);
                 if (mapped == Keys.None) continue;
                 if (keyboard.IsKeyPressed(key)) current.Add(mapped);
@@ -69,7 +76,8 @@ public static class WindowInput {
 
         //WheelDelta = 0f;
         if (mouse is not null) {
-            foreach (Silk.NET.Input.MouseButton btn in Enum.GetValues<Silk.NET.Input.MouseButton>()) {
+            for (int b = 0; b < allMouseButtons.Length; b++) {
+                Silk.NET.Input.MouseButton btn = allMouseButtons[b];
                 Keys mapped = InputKeyMap.FromMouseButton(btn);
                 if (mapped == Keys.None) continue;
                 if (mouse.IsButtonPressed(btn)) current.Add(mapped);
