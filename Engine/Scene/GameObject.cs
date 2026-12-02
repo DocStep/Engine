@@ -245,6 +245,7 @@ public class GameObject : IDisposable, IAsset<GameObject> {
     }
 
     [JsonIgnore, Hide] public bool Destroyed = false;
+    [JsonIgnore, Hide] private bool destroyedImmediate = false;
     [JsonIgnore, Hide] private static readonly System.Collections.Concurrent.ConcurrentQueue<GameObject> DestroyQueue =
         new System.Collections.Concurrent.ConcurrentQueue<GameObject>();
 
@@ -259,8 +260,20 @@ public class GameObject : IDisposable, IAsset<GameObject> {
         EnqueueDestroy(this);
     }
     public void DestroyImmediate () {
+        /// Guarded so a child that was also queued (or reached again through
+        /// SceneManager.UnloadAll) is not torn down twice.
+        if (destroyedImmediate) return;
+        destroyedImmediate = true;
+        Destroyed = true;
+
+        /// Destroying an object destroys its subtree. Detaching only the object would leave
+        /// children parented to a dead transform: invisible in the hierarchy, still rendered,
+        /// and silently dropped by Scene.Save (it writes roots only).
+        Transform[] children = Transform.Children.ToArray();
+        for (int c = 0; c < children.Length; c++)
+            children[c].gameObject?.DestroyImmediate();
+
         Transform.Parent = null;
-        //destroyed = true;
 
         int count = Components.Count;
         for (int i = count - 1; i >= 0; i--) {

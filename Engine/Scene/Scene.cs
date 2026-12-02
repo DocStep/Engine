@@ -128,16 +128,37 @@ public class Scene : IAsset<Scene> {
         if (!File.Exists(path)) return null;
 
         /// The new scene has to be the active one before objects are read, because
-        /// Prefab registers each GameObject with SceneManager.ActiveScene.
-        SceneManager.Instance.UnloadAll();
+        /// Prefab registers each GameObject with SceneManager.ActiveScene. It is inserted
+        /// ahead of the current scene(s) so a failed read can be discarded without leaving
+        /// a half-loaded scene active (which could then be saved over the source file).
         Scene scene = new Scene(true) {
             Path = path,
             Name = System.IO.Path.GetFileNameWithoutExtension(path),
         };
+        SceneManager.Instance.Scenes.Insert(0, scene);
+        try {
+            Prefab.LoadObjects(path);
+        } catch (Exception exception) {
+            Log.log($"Failed to load scene '{path}': {exception.Message}", LogType.error);
+            DestroyObjects(scene);
+            SceneManager.Instance.Scenes.Remove(scene);
+            return null;
+        }
+
+        /// Only a fully-read scene may replace the previous one(s). Detach it first so the
+        /// teardown of the old objects cannot mark the freshly loaded scene dirty.
+        SceneManager.Instance.Scenes.Remove(scene);
+        List<Scene> previous = new List<Scene>(SceneManager.Instance.Scenes);
+        foreach (Scene loaded in previous) DestroyObjects(loaded);
+        SceneManager.Instance.Scenes.Clear();
         SceneManager.Instance.Scenes.Add(scene);
-        Prefab.LoadObjects(path);
         scene.MarkSaved();
         return scene;
+    }
+    private static void DestroyObjects (Scene scene) {
+        List<GameObject> objects = new List<GameObject>(scene.GameObjects);
+        for (int i = objects.Count - 1; 0 <= i; i--)
+            if (!objects[i].Destroyed) objects[i].DestroyImmediate();
     }
 
 
