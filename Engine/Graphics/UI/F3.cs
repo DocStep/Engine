@@ -7,7 +7,7 @@ namespace Engine.Graphics.UI;
 public partial class TextRenderer {
     private bool _renderF3;
     public PerformanceGraphSeries FpsGraph { get; } = new(1000);
-    public PerformanceGraphSeries GcGraph { get; } = new(200);
+    public PerformanceGraphSeries GcGraph { get; } = new(1000);
     private long _lastAllocatedBytes;
     private uint _textBackgroundTexture;
     private int _textBackgroundWidth;

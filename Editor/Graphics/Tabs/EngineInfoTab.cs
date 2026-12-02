@@ -16,7 +16,7 @@ public class EngineInfoTab : IEditorTab {
     const long MBBytes = 1L << 20;
     //const long KBBytes = 1L << 10;
 
-    private readonly PerformanceGraphSeries _gcGraph = new(200);
+    private readonly PerformanceGraphSeries _gcGraph = new(1000);
     private long _lastFrameTotalBytes = 0;
 
 

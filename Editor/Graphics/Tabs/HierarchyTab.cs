@@ -13,6 +13,10 @@ public class HierarchyTab : IEditorTab {
     private GameObject? _toReparent = null;
     private Transform? _newParent;
     private bool _hasReparentRequest;
+    private GameObject? _toMove = null;
+    private GameObject? _moveReference = null;
+    private bool _moveAfter;
+    private bool _hasMoveRequest;
     private GameObject? _expandOnNextFrame;
     private string? _prefabToInstantiate;
     private Transform? _prefabParent;
@@ -43,29 +47,60 @@ public class HierarchyTab : IEditorTab {
                 if (go.Transform.Parent is null) DrawHierarchyNode(go);
             }
 
+            DrawEmptySpaceDropTarget();
             DrawAddGameObjectContext();
-
-            if (_hasReparentRequest && _toReparent is not null) {
-                _toReparent.Transform.Parent = _newParent;
-                _toReparent = null;
-                _newParent = null;
-                _hasReparentRequest = false;
-            }
-
-            if (_toRemove is not null) {
-                if (Gizmos._gizmo_Selected.go_selected == _toRemove) Gizmos._gizmo_Selected.UpdateSelected(null); /// needs a nullable param
-                _toRemove.Destroy(); /// adjust to your API
-                _toRemove = null;
-            }
-
-            if (_prefabToInstantiate is not null) {
-                InstantiatePrefab(_prefabToInstantiate, _prefabParent);
-                _prefabToInstantiate = null;
-                _prefabParent = null;
-            }
+            ApplyPendingMutations();
         }
 
         ImGui.End();
+    }
+
+    private void ApplyPendingMutations () {
+        if (_hasMoveRequest && _toMove is not null && _moveReference is not null) {
+            MoveRelative(_toMove, _moveReference, _moveAfter);
+            _toMove = null;
+            _moveReference = null;
+            _hasMoveRequest = false;
+        }
+
+        if (_hasReparentRequest && _toReparent is not null) {
+            _toReparent.Transform.Parent = _newParent;
+            _toReparent = null;
+            _newParent = null;
+            _hasReparentRequest = false;
+        }
+
+        if (_toRemove is not null) {
+            if (Gizmos._gizmo_Selected.go_selected == _toRemove) Gizmos._gizmo_Selected.UpdateSelected(null); /// needs a nullable param
+            _toRemove.Destroy(); /// adjust to your API
+            _toRemove = null;
+        }
+
+        if (_prefabToInstantiate is not null) {
+            InstantiatePrefab(_prefabToInstantiate, _prefabParent);
+            _prefabToInstantiate = null;
+            _prefabParent = null;
+        }
+    }
+
+    /// <summary>Empty area below the tree: dropping there moves the object to the scene root.</summary>
+    private void DrawEmptySpaceDropTarget () {
+        Vector2 remaining = ImGui.GetContentRegionAvail();
+        if (remaining.Y < 4f) return;
+
+        ImGui.InvisibleButton("##HierarchyEmptySpace", new Vector2(-1f, remaining.Y));
+
+        if (ImGui.BeginDragDropTarget()) {
+            GameObject? dragged = EditorUI.AcceptGameObjectDragPayload(deliveryOnly: true);
+            if (dragged is not null) QueueReparent(dragged, null);
+            QueuePrefabDrop(null);
+            ImGui.EndDragDropTarget();
+        }
+
+        if (ImGui.BeginPopupContextItem("##HierarchyEmptyContext")) {
+            DrawAddGameObjectMenu();
+            ImGui.EndPopup();
+        }
     }
     private void DrawHierarchyNode (GameObject go) {
         ImGui.PushID(go.GetHashCode());
@@ -83,6 +118,9 @@ public class HierarchyTab : IEditorTab {
         }
 
         bool open = ImGui.TreeNodeEx(go.Name, flags);
+        Vector2 itemMin = ImGui.GetItemRectMin();
+        Vector2 itemMax = ImGui.GetItemRectMax();
+        bool hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
 
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) {
             Gizmos._gizmo_Selected.UpdateSelected(go);
@@ -93,14 +131,22 @@ public class HierarchyTab : IEditorTab {
             ImGui.EndDragDropSource();
         }
         if (ImGui.BeginDragDropTarget()) {
-            GameObject? dragged = EditorUI.AcceptGameObjectDragPayload();
-            if (dragged is not null && CanSetParent(dragged, go)) {
-                QueueReparent(dragged, go.Transform);
-                _expandOnNextFrame = go;
+            GameObject? dragged = EditorUI.AcceptGameObjectDragPayload(deliveryOnly: true);
+            if (dragged is not null && dragged != go) {
+                float height = MathF.Max(1f, itemMax.Y - itemMin.Y);
+                float relative = (ImGui.GetIO().MousePos.Y - itemMin.Y)/height;
+                if (relative < 0.25f) QueueMove(dragged, go, after: false);
+                else if (relative > 0.75f) QueueMove(dragged, go, after: true);
+                else if (CanSetParent(dragged, go)) {
+                    QueueReparent(dragged, go.Transform);
+                    _expandOnNextFrame = go;
+                }
             }
             QueuePrefabDrop(go.Transform);
             ImGui.EndDragDropTarget();
         }
+
+        DrawDropIndicator(itemMin, itemMax, hovered);
 
         /// must come right after the tree node, it attaches to the last item
         if (ImGui.BeginPopupContextItem("##NodeContext")) {
@@ -121,13 +167,13 @@ public class HierarchyTab : IEditorTab {
     }
     private void DrawRootDropTarget () {
         if (!ImGui.BeginDragDropTarget()) return;
-        GameObject? dragged = EditorUI.AcceptGameObjectDragPayload();
+        GameObject? dragged = EditorUI.AcceptGameObjectDragPayload(deliveryOnly: true);
         if (dragged is not null) QueueReparent(dragged, null);
         QueuePrefabDrop(null);
         ImGui.EndDragDropTarget();
     }
     private void QueuePrefabDrop (Transform? parent) {
-        string? path = EditorUI.AcceptAssetPathDragPayload();
+        string? path = EditorUI.AcceptAssetPathDragPayload(deliveryOnly: true);
         if (path is null || !IsPrefabAssetPath(path)) return;
         _prefabToInstantiate = path;
         _prefabParent = parent;
@@ -159,10 +205,72 @@ public class HierarchyTab : IEditorTab {
         _newParent = parent;
         _hasReparentRequest = true;
     }
+    private void QueueMove (GameObject gameObject, GameObject reference, bool after) {
+        _toMove = gameObject;
+        _moveReference = reference;
+        _moveAfter = after;
+        _hasMoveRequest = true;
+        if (reference.Transform.Parent?.gameObject is GameObject parent) _expandOnNextFrame = parent;
+    }
+    /// <summary>Inserts the object next to a reference sibling, keeping its world transform.</summary>
+    private static void MoveRelative (GameObject gameObject, GameObject reference, bool after) {
+        if (gameObject == reference) return;
+
+        Transform? parent = reference.Transform.Parent;
+        if (parent is null) {
+            Scene? scene = SceneManager.ActiveScene;
+            if (scene is null) return;
+
+            int target = SiblingTarget(scene.GameObjects.IndexOf(reference),
+                scene.GameObjects.IndexOf(gameObject), after);
+            if (target < 0) return;
+
+            gameObject.Transform.Parent = null;
+            scene.MoveGameObject(gameObject, target);
+            return;
+        }
+
+        if (!CanSetParent(gameObject.Transform, parent)) return;
+
+        int childTarget = SiblingTarget(parent.Children.IndexOf(reference.Transform),
+            parent.Children.IndexOf(gameObject.Transform), after);
+        if (childTarget < 0) return;
+
+        gameObject.Transform.Parent = parent;
+        parent.MoveChild(gameObject.Transform, childTarget);
+    }
+    /// <summary>Insert index for a sibling list, compensating for the dragged item being removed first.</summary>
+    private static int SiblingTarget (int referenceIndex, int currentIndex, bool after) {
+        if (referenceIndex < 0) return -1;
+        int target = after ? referenceIndex + 1 : referenceIndex;
+        if (0 <= currentIndex && currentIndex < target) target--;
+        return target;
+    }
+    private static unsafe void DrawDropIndicator (Vector2 itemMin, Vector2 itemMax, bool hovered) {
+        if (!hovered) return;
+        if (ImGui.GetDragDropPayload().NativePtr == null) return;
+
+        float height = MathF.Max(1f, itemMax.Y - itemMin.Y);
+        float relative = (ImGui.GetIO().MousePos.Y - itemMin.Y)/height;
+        ImDrawListPtr drawList = ImGui.GetWindowDrawList();
+
+        if (0.25f <= relative && relative <= 0.75f) {
+            Vector4 accent = EditorUIStyle.AccentColor;
+            drawList.AddRectFilled(itemMin, itemMax, ImGui.GetColorU32(new Vector4(accent.X, accent.Y, accent.Z, 0.25f)));
+            return;
+        }
+
+        float y = relative < 0.25f ? itemMin.Y : itemMax.Y;
+        drawList.AddLine(new Vector2(itemMin.X, y), new Vector2(itemMax.X, y),
+            ImGui.GetColorU32(EditorUIStyle.AccentColor), 2f);
+    }
     private static bool CanSetParent (GameObject child, GameObject parent) {
         if (child == parent) return false;
-        for (Transform? ancestor = parent.Transform; ancestor is not null; ancestor = ancestor.Parent)
-            if (ancestor == child.Transform) return false;
+        return CanSetParent(child.Transform, parent.Transform);
+    }
+    private static bool CanSetParent (Transform child, Transform? parent) {
+        for (Transform? ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
+            if (ancestor == child) return false;
         return true;
     }
 
@@ -170,6 +278,11 @@ public class HierarchyTab : IEditorTab {
         if (!ImGui.BeginPopupContextWindow("##HierarchyContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems))
             return;
 
+        DrawAddGameObjectMenu();
+        ImGui.EndPopup();
+    }
+
+    private static void DrawAddGameObjectMenu () {
         if (ImGui.MenuItem("Empty")) {
             Gizmos._gizmo_Selected.UpdateSelected(new GameObject());
         }
@@ -186,8 +299,6 @@ public class HierarchyTab : IEditorTab {
             }
             ImGui.EndMenu();
         }
-
-        ImGui.EndPopup();
     }
 
 }

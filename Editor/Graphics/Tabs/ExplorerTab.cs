@@ -19,6 +19,17 @@ public class ExplorerTab : IEditorTab {
     private static string? _renamePath;
     private static string _renameName = string.Empty;
     private static bool _renamePopupRequested;
+    private static bool _scriptPopupRequested;
+    private static string _scriptName = "NewScript";
+
+    /// <summary>Left folder tree width, dragged with the splitter.</summary>
+    private static float _treeWidth = 200f;
+    private static string _selectedFolder = string.Empty;
+    private static string? _selectedFile;
+    private static readonly HashSet<string> _forceOpen = new(StringComparer.OrdinalIgnoreCase);
+    private static string? _pendingReveal;
+    private static bool _scrollToSelection;
+    private static bool _focusRequested;
 
     public string Name { get; set; } = "Explorer";
     public bool isActive { get; set; } = true;
@@ -32,53 +43,138 @@ public class ExplorerTab : IEditorTab {
 
         EditorUI.DrawTabContext(this);
 
-        DrawDirectory(Dirs.AssetsPath);
-        ImGui.InvisibleButton("##ExplorerRootDrop", new System.Numerics.Vector2(-1f, 4f));
-        DrawFolderDropTarget(Dirs.AssetsPath);
-        if (ImGui.BeginPopupContextWindow("##ExplorerCreateContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) {
-            DrawCreateContext(Dirs.AssetsPath);
-            ImGui.EndPopup();
+        if (_focusRequested) {
+            ImGui.SetWindowFocus();
+            _focusRequested = false;
         }
 
-        if (!string.Equals(Path.GetFullPath(Dirs.Scenes), Path.GetFullPath(Path.Combine(Dirs.AssetsPath, "Scenes")), StringComparison.OrdinalIgnoreCase)) {
-            bool scenesOpen = ImGui.TreeNode("Project Scenes");
-            DrawFolderDropTarget(Dirs.Scenes);
-            if (ImGui.BeginPopupContextItem("##ProjectScenesContext")) {
-                DrawCreateContext(Dirs.Scenes);
-                if (ImGui.MenuItem("Rename")) QueueRename(Dirs.Scenes);
-                ImGui.EndPopup();
-            }
-            if (scenesOpen) {
-                DrawDirectory(Dirs.Scenes);
-                ImGui.TreePop();
-            }
-        }
+        if (string.IsNullOrEmpty(_selectedFolder) || !Directory.Exists(_selectedFolder))
+            _selectedFolder = Dirs.AssetsPath;
+
+        ApplyPendingReveal();
+        DrawToolbar();
+
+        Vector2 avail = ImGui.GetContentRegionAvail();
+        float maxTreeWidth = MathF.Max(80f, avail.X - 120f);
+        _treeWidth = Math.Clamp(_treeWidth, 80f, maxTreeWidth);
+
+        ImGui.BeginChild("##ExplorerTree", new Vector2(_treeWidth, avail.Y), ImGuiChildFlags.Border);
+        DrawFolderTree();
+        ImGui.EndChild();
+
+        ImGui.SameLine(0f, 2f);
+        DrawSplitter(avail, maxTreeWidth);
+        ImGui.SameLine(0f, 2f);
+
+        ImGui.BeginChild("##ExplorerFiles", new Vector2(0f, avail.Y), ImGuiChildFlags.Border);
+        DrawFilesPane();
+        ImGui.EndChild();
 
         DrawPendingPopups();
 
         ImGui.End();
     }
 
-    void DrawDirectory (string path) {
-        foreach (var dir in Directory.GetDirectories(path)) {
-            var name = Path.GetFileName(dir);
-            bool open = ImGui.TreeNode(name);
-            DrawFolderDropTarget(dir);
-            if (ImGui.BeginPopupContextItem($"##FolderContext_{dir}")) {
+    private static void DrawToolbar () {
+        if (ImGui.Button("Create Script")) {
+            _scriptName = "NewScript";
+            _scriptPopupRequested = true;
+        }
+        ImGui.SameLine();
+        ImGui.TextDisabled(GetDisplayPath(_selectedFolder));
+        ImGui.Separator();
+    }
+
+    private void DrawSplitter (Vector2 avail, float maxTreeWidth) {
+        ImGui.InvisibleButton("##ExplorerSplitter", new Vector2(4f, avail.Y));
+
+        bool active = ImGui.IsItemActive();
+        bool hovered = ImGui.IsItemHovered();
+        if (active)
+            _treeWidth = Math.Clamp(_treeWidth + ImGui.GetIO().MouseDelta.X, 80f, maxTreeWidth);
+        if (hovered || active)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEW);
+
+        uint color = ImGui.GetColorU32(active || hovered ? ImGuiCol.ButtonActive : ImGuiCol.Separator);
+        ImGui.GetWindowDrawList().AddRectFilled(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), color);
+    }
+
+    private void DrawFolderTree () {
+        DrawFolderNode(Dirs.AssetsPath, Path.GetFileName(Dirs.AssetsPath));
+
+        if (!string.Equals(Path.GetFullPath(Dirs.Scenes), Path.GetFullPath(Path.Combine(Dirs.AssetsPath, "Scenes")), StringComparison.OrdinalIgnoreCase))
+            DrawFolderNode(Dirs.Scenes, "Project Scenes");
+
+        _forceOpen.Clear();
+    }
+
+    private void DrawFolderNode (string path, string label) {
+        if (_forceOpen.Contains(path)) ImGui.SetNextItemOpen(true);
+
+        bool open = ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth);
+        if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) SelectFolder(path);
+
+        DrawFolderDropTarget(path);
+
+        if (ImGui.BeginPopupContextItem($"##FolderContext_{path}")) {
+            DrawCreateContext(path);
+            if (ImGui.MenuItem("Rename")) QueueRename(path);
+            ImGui.EndPopup();
+        }
+
+        if (open) {
+            foreach (string dir in Directory.GetDirectories(path)) {
+                string name = Path.GetFileName(dir);
+                if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase)) continue;
+                DrawFolderNode(dir, name);
+            }
+            ImGui.TreePop();
+        }
+    }
+
+    private void DrawFilesPane () {
+        if (!Directory.Exists(_selectedFolder)) {
+            ImGui.TextDisabled("No folder selected");
+            return;
+        }
+
+        ImGui.TextDisabled(GetDisplayPath(_selectedFolder));
+        ImGui.Separator();
+
+        foreach (string dir in Directory.GetDirectories(_selectedFolder)) {
+            string name = Path.GetFileName(dir);
+            bool selected = string.Equals(_selectedFile, dir, StringComparison.OrdinalIgnoreCase);
+            if (ImGui.Selectable($"[{name}]", selected)) {
+                _selectedFile = dir;
+                _selectedFolder = dir;
+            }
+            if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
+                _selectedFolder = dir;
+                _selectedFile = null;
+            }
+
+            if (ImGui.BeginDragDropSource()) {
+                EditorUI.SetAssetDragPayload(dir);
+                ImGui.TextUnformatted(name);
+                ImGui.EndDragDropSource();
+            }
+
+            if (ImGui.BeginPopupContextItem($"##FileFolderContext_{dir}")) {
                 DrawCreateContext(dir);
                 if (ImGui.MenuItem("Rename")) QueueRename(dir);
                 ImGui.EndPopup();
             }
-            if (open) {
-                DrawDirectory(dir);
-                ImGui.TreePop();
-            }
         }
 
-        foreach (var file in Directory.GetFiles(path)) {
-            var name = Path.GetFileName(file);
-            bool selected = ImGui.Selectable(name);
-            if (selected) OnFileSelected(file);
+        foreach (string file in Directory.GetFiles(_selectedFolder)) {
+            string name = Path.GetFileName(file);
+            bool selected = string.Equals(_selectedFile, file, StringComparison.OrdinalIgnoreCase);
+            if (ImGui.Selectable(name, selected)) OnFileSelected(file);
+            if (selected && _scrollToSelection) {
+                ImGui.SetScrollHereY();
+                _scrollToSelection = false;
+            }
 
             if (ImGui.BeginDragDropSource()) {
                 EditorUI.SetAssetDragPayload(file);
@@ -98,6 +194,66 @@ public class ExplorerTab : IEditorTab {
                 OpenScene(file);
             }
         }
+
+        _scrollToSelection = false;
+
+        Vector2 remaining = ImGui.GetContentRegionAvail();
+        ImGui.InvisibleButton("##ExplorerFilesDrop", new Vector2(-1f, MathF.Max(4f, remaining.Y)));
+        DrawFolderDropTarget(_selectedFolder);
+
+        if (ImGui.BeginPopupContextWindow("##ExplorerCreateContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) {
+            DrawCreateContext(_selectedFolder);
+            ImGui.EndPopup();
+        }
+    }
+
+    private static void SelectFolder (string path) {
+        _selectedFolder = path;
+        _selectedFile = null;
+    }
+
+    private static string GetDisplayPath (string path) {
+        string root = Dirs.AssetsPath;
+        if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            return "src" + path[root.Length..];
+        return path;
+    }
+
+    /// <summary>Selects and expands the given asset path in the Explorer.</summary>
+    public static void RevealAsset (string path) {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (path.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)) return;
+
+        string fullPath = Dirs.ResolveAssetPath(path);
+        if (!File.Exists(fullPath) && !Directory.Exists(fullPath)) return;
+
+        _pendingReveal = fullPath;
+        _focusRequested = true;
+        EditorTabs.Open("Explorer");
+    }
+
+    private static void ApplyPendingReveal () {
+        if (_pendingReveal is null) return;
+
+        string path = _pendingReveal;
+        _pendingReveal = null;
+
+        if (!File.Exists(path) && !Directory.Exists(path)) return;
+
+        _forceOpen.Clear();
+        string? folder = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+        if (folder is not null) {
+            _selectedFolder = folder;
+            for (string? dir = folder; dir is not null; dir = Path.GetDirectoryName(dir)) {
+                _forceOpen.Add(dir);
+                if (string.Equals(Path.GetFullPath(dir), Path.GetFullPath(Dirs.AssetsPath), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFullPath(dir), Path.GetFullPath(Dirs.Scenes), StringComparison.OrdinalIgnoreCase))
+                    break;
+            }
+        }
+
+        _selectedFile = path;
+        _scrollToSelection = true;
     }
 
     private static void QueueCreate (string directory, CreateKind kind, string name, string extension,
@@ -160,6 +316,25 @@ public class ExplorerTab : IEditorTab {
             }
             ImGui.EndPopup();
         }
+
+        if (_scriptPopupRequested) {
+            ImGui.OpenPopup("ExplorerCreateScript");
+            _scriptPopupRequested = false;
+        }
+        bool scriptOpen = true;
+        if (ImGui.BeginPopupModal("ExplorerCreateScript", ref scriptOpen, ImGuiWindowFlags.AlwaysAutoResize)) {
+            ImGui.TextUnformatted("Script name");
+            ImGui.SetNextItemWidth(320f);
+            bool submitted = ImGui.InputText("##ScriptName", ref _scriptName, 256,
+                ImGuiInputTextFlags.EnterReturnsTrue);
+            if (submitted || ImGui.Button("Create")) {
+                ExecuteCreateScript();
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+        }
     }
 
     private static void ExecuteCreate () {
@@ -189,6 +364,72 @@ public class ExplorerTab : IEditorTab {
                 CreateMesh(_createDirectory, _createPrimitive, name);
                 break;
         }
+    }
+
+    private static void ExecuteCreateScript () {
+        string name = _scriptName.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        string? directory = FindGameProjectDirectory();
+        if (directory is null) {
+            Log.log("Could not locate the game project to create a script in.", LogType.warning);
+            return;
+        }
+
+        string className = ToIdentifier(name);
+        string path = GetUniquePath(directory, className, ".cs");
+        File.WriteAllText(path, ScriptTemplate(className));
+        Log.log($"Script created: {path}");
+    }
+
+    /// <summary>Game project folder = the directory holding the game's .csproj.</summary>
+    private static string? FindGameProjectDirectory () {
+        string root = Dirs.ProjectRoot;
+        List<string> candidates = new();
+        candidates.AddRange(Directory.EnumerateFiles(root, "*.csproj", SearchOption.TopDirectoryOnly));
+        foreach (string directory in Directory.EnumerateDirectories(root))
+            candidates.AddRange(Directory.EnumerateFiles(directory, "*.csproj", SearchOption.TopDirectoryOnly));
+
+        string? project = candidates.FirstOrDefault(path => !IsEngineProject(path))
+            ?? candidates.FirstOrDefault();
+        return project is null ? null : Path.GetDirectoryName(project);
+    }
+
+    private static bool IsEngineProject (string projectPath) {
+        string name = Path.GetFileNameWithoutExtension(projectPath);
+        return string.Equals(name, "Editor", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "Engine", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ToIdentifier (string name) {
+        System.Text.StringBuilder builder = new(name.Length);
+        foreach (char c in name) {
+            if (char.IsLetterOrDigit(c) || c == '_') builder.Append(c);
+            else if (char.IsWhiteSpace(c) || c == '-') builder.Append('_');
+        }
+
+        string result = builder.ToString().Trim('_');
+        if (result.Length == 0) result = "NewScript";
+        if (char.IsDigit(result[0])) result = "_" + result;
+        return result;
+    }
+
+    private static string ScriptTemplate (string className) {
+        string nl = Environment.NewLine;
+        return string.Join(nl,
+            "using Engine;",
+            "",
+            "namespace Game;",
+            "",
+            "",
+            $"public class {className} : IActionScript_Update {{",
+            "",
+            "    public void Update_AS () {",
+            "",
+            "    }",
+            "",
+            "}",
+            "");
     }
 
     private static void QueueRename (string path) {
@@ -353,8 +594,7 @@ public class ExplorerTab : IEditorTab {
     }
 
     void OnFileSelected (string path) {
-        /// hook up open/select logic here
-        //pathSelected = path;
+        _selectedFile = path;
     }
 
 }

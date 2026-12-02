@@ -13,7 +13,7 @@ public static class EditorTabs {
 
     private static string TabsFile => Path.Combine(
         AppContext.BaseDirectory,
-        "RditorTabs.ini"
+        "EditorTabs.ini"
     );
 
 

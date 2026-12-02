@@ -549,4 +549,13 @@ public class Transform : Component {
         Parent = parent;
     }
 
+    /// <summary>Reorders an existing child without touching its world transform.</summary>
+    public void MoveChild (Transform child, int index) {
+        if (child is null || child.parent != this) return;
+        if (!Children.Remove(child)) return;
+
+        Children.Insert(Math.Clamp(index, 0, Children.Count), child);
+        Scene.MarkDirtyIfEditing();
+    }
+
 }

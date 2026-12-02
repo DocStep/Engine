@@ -41,6 +41,13 @@ public class Scene : IAsset<Scene> {
         Objects.Add(gameObject);
         MarkDirtyIfEditing();
     }
+    /// <summary>Reorders an existing object; root order in this list is the hierarchy order.</summary>
+    public void MoveGameObject (GameObject gameObject, int index) {
+        if (!Objects.Remove(gameObject)) return;
+
+        Objects.Insert(Math.Clamp(index, 0, Objects.Count), gameObject);
+        MarkDirtyIfEditing();
+    }
     public void MarkDirty () => IsDirty = true;
     public void MarkSaved () => IsDirty = false;
     internal static void MarkDirtyIfEditing () {

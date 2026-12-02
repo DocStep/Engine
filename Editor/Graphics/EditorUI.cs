@@ -60,6 +60,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     private const int maxNodesPerFrame = 20000;
     private static bool _budgetWarned;
 
+    /// <summary>Slider that is currently swapped for a text field so an exact value can be typed.</summary>
+    private static string? _sliderEditLabel;
+    private static float _sliderEditValue;
+    private static bool _sliderEditFocus;
+
     public bool isUIClick { get; private set; } = false;
     private bool _docked = false;
     //private bool _dockBuilt = false;
@@ -358,16 +363,18 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         fixed (byte* data = bytes)
             ImGui.SetDragDropPayload("ENGINE_GAMEOBJECT", (IntPtr)data, (uint)bytes.Length);
     }
-    public static unsafe GameObject? AcceptGameObjectDragPayload () {
+    public static unsafe GameObject? AcceptGameObjectDragPayload (bool deliveryOnly = false) {
         ImGuiPayloadPtr payload = ImGui.AcceptDragDropPayload("ENGINE_GAMEOBJECT");
         if (payload.NativePtr == null || payload.DataSize != sizeof(long)) return null;
+        if (deliveryOnly && !payload.IsDelivery()) return null;
 
         long id = Marshal.ReadInt64(payload.Data);
         return SceneManager.ActiveScene?.GameObjects.FirstOrDefault(gameObject => gameObject.Id == id);
     }
-    public static unsafe string? AcceptAssetPathDragPayload () {
+    public static unsafe string? AcceptAssetPathDragPayload (bool deliveryOnly = false) {
         ImGuiPayloadPtr payload = ImGui.AcceptDragDropPayload("ENGINE_ASSET_PATH");
         if (payload.NativePtr == null || payload.DataSize <= 1) return null;
+        if (deliveryOnly && !payload.IsDelivery()) return null;
         return Marshal.PtrToStringUTF8(payload.Data, (int)payload.DataSize - 1);
     }
 
@@ -506,6 +513,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         string display = value is null ? "None" : $"{value.Name} ({value.Path})";
         ImGui.Button($"{display}##AssetSlot_{label}", new Vector2(-1, 0));
 
+        /// clicking a reference selects the backing file in the Explorer
+        if (ImGui.IsItemClicked() && value?.Path is { Length: > 0 } assetPath)
+            ExplorerTab.RevealAsset(assetPath);
+
         if (!ImGui.BeginDragDropTarget()) return null;
         ImGuiPayloadPtr payload = ImGui.AcceptDragDropPayload("ENGINE_ASSET_PATH");
         object? result = null;
@@ -583,7 +594,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
             case float f:
                 if (range is not null) {
-                    if (ImGui.SliderFloat(label, ref f, range.Min, range.Max, "%.2f")) result = f;
+                    if (DrawSliderFloat(label, ref f, range.Min, range.Max)) result = f;
                 } else if (ImGui.DragFloat(label, ref f, step, 0, 0, "%.2f")) result = f;
                 break;
             case double d:
@@ -784,6 +795,38 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             return ImGui.DragScalar(label, ImGuiDataType.U32, (IntPtr)p, speed,
                 (IntPtr)(&min), (IntPtr)(&max));
         }
+    }
+
+    /// <summary>
+    /// Slider that jumps its handle to the clicked position and turns into a text
+    /// field on double-click so an exact value can be typed.
+    /// </summary>
+    private static bool DrawSliderFloat (string label, ref float value, float min, float max) {
+        if (_sliderEditLabel == label) {
+            ImGui.SetNextItemWidth(-1);
+            if (_sliderEditFocus) {
+                ImGui.SetKeyboardFocusHere();
+                _sliderEditFocus = false;
+            }
+            bool submitted = ImGui.InputFloat(label, ref _sliderEditValue, 0f, 0f, "%.2f",
+                ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
+            if (ImGui.IsItemDeactivated()) {
+                _sliderEditLabel = null;
+                if (submitted || ImGui.IsItemDeactivatedAfterEdit()) {
+                    value = Math.Clamp(_sliderEditValue, min, max);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool changed = ImGui.SliderFloat(label, ref value, min, max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
+            _sliderEditLabel = label;
+            _sliderEditValue = value;
+            _sliderEditFocus = true;
+        }
+        return changed;
     }
 
 
