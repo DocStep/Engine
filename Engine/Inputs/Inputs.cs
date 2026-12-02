@@ -248,7 +248,6 @@ public static class Inputs {
         if (!KeysLoad()) KeysDef();
     }
     public static bool KeysLoad () {
-        return false;
         if (!Directory.Exists(Engine.savesFolder)) return false;
         if (!File.Exists(getPathSettingsFile())) return false;
 
@@ -256,7 +255,7 @@ public static class Inputs {
         Actions = new Dictionary<string, InputsGroup>(ActionsDef);
 
         StreamReader sr = new StreamReader(getPathSettingsFile());
-        string[] lines = sr.ReadToEnd().Replace(" ", "").Split("\n");
+        string[] lines = sr.ReadToEnd().Replace(" ", "").Replace("\r", "").Split("\n");
         for (int l = 0; l < lines.Length; l++) {
             string[] parts = lines[l].Split(":");
             string act = parts[0];

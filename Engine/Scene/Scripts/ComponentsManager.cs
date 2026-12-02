@@ -142,6 +142,10 @@ public class ComponentsManager : Singleton<ComponentsManager> {
             throw new Exception(message);
         }
 
+        if (component is IAwake iComponentAwake) {
+            componentsAwake.Remove(iComponentAwake);
+            _componentsAwake.Remove(iComponentAwake);
+        }
         if (component is IStart iComponentStart) {
             componentsStart.Remove(iComponentStart);
         }
@@ -150,6 +154,9 @@ public class ComponentsManager : Singleton<ComponentsManager> {
         }
         if (component is IUpdateAtFreeze iRenderComponent) {
             componentsRenderUpdate.Remove(iRenderComponent);
+        }
+        if (component is IDrawRaw iComponentDrawRaw) {
+            componentsDrawRaw.Remove(iComponentDrawRaw);
         }
         if (component is IFixedUpdate iComponentFixedUpdate) {
             componentsFixedUpdate.Remove(iComponentFixedUpdate);

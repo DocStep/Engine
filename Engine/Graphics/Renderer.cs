@@ -503,7 +503,7 @@ public class Renderer {
     protected virtual void Dispose () {
         Engine.Instance.de_Render -= Render;
         Windows.Window.FramebufferResize -= OnFrameBufferResize;
-        Windows.Window.Closing -= Dispose;
+        Engine.Instance.de_Closing -= Dispose;
 
         TextRenderer.Dispose();
 
