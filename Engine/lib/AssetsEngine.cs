@@ -12,33 +12,33 @@ public class AssetsEngine : Singleton<AssetsEngine> {
 
         //_sh_Lit = new Shader(Assets.LoadText("src/Shaders/Lit_Vertex.shader"), Assets.LoadText("src/Shaders/Lit_Fragment.shader"), "Lit");
         _sh_Lit_Instanced = new Shader("src/Shaders/Lit_Vertex.shader", "src/Shaders/Lit3_Fragment.shader", "Lit", isLit: true);
-        _sh_Lit_Instanced.Save("src/Shaders/Lit.shader");
+        SaveBuiltin(_sh_Lit_Instanced, "src/Shaders/Lit.shader");
         ///
         _sh_Unlit = new Shader("src/Shaders/Unlit_Vertex.shader", "src/Shaders/Unlit_Fragment.shader", "Unlit", isLit: false);
-        _sh_Unlit.Save("src/Shaders/Unlit.shader");
+        SaveBuiltin(_sh_Unlit, "src/Shaders/Unlit.shader");
         ///
         _sh_Unlit_Instanced = new Shader("src/Shaders/Unlit_Instanced_Vertex.shader", 
             "src/Shaders/Unlit_Fragment.shader", "Unlit_Instanced", isLit: false);
-        _sh_Unlit_Instanced.Save("src/Shaders/Unlit_Instanced.shader");
+        SaveBuiltin(_sh_Unlit_Instanced, "src/Shaders/Unlit_Instanced.shader");
         ///
         _sh_UI = new Shader("src/Shaders/UI_Vertex.shader", "src/Shaders/UI_Fragment.shader", "UI", isLit: false);
-        _sh_UI.Save("src/Shaders/UI.shader");
+        SaveBuiltin(_sh_UI, "src/Shaders/UI.shader");
 
 
         _mat_Lit = new Material(_sh_Lit_Instanced) { Name = "Lit", };
         _mat_Lit.SetVector3(uColor, Constants.white);
-        _mat_Lit.Save("src/Materials/Lit.mat");
+        SaveBuiltin(_mat_Lit, "src/Materials/Lit.mat");
         ///
         _mat_Unlit = new Material(_sh_Unlit) { Name = "Unlit", };
         _mat_Unlit.SetVector3(uColor, Constants.white);
-        _mat_Unlit.Save("src/Materials/Unlit.mat");
+        SaveBuiltin(_mat_Unlit, "src/Materials/Unlit.mat");
         ///
         _mat_UI = new Graphics.UI.MaterialUI(_sh_UI) { Name = "UI", };
-        _mat_UI.Save("src/Materials/UI.mat");
+        SaveBuiltin(_mat_UI, "src/Materials/UI.mat");
 
         _sh_Skybox = new Shader("src/Shaders/Skybox_Vertex.shader",
             "src/Shaders/Skybox_Fragment.shader", "Skybox", isLit: false);
-        _sh_Skybox.Save("src/Shaders/Skybox.shader");
+        SaveBuiltin(_sh_Skybox, "src/Shaders/Skybox.shader");
         _sh_IBLPrefilter = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
             "src/Shaders/IBLPrefilter_Fragment.shader", "IBLPrefilter", isLit: false);
         _tex_Skybox = Texture.LoadImage("src/Textures/autumn_field_puresky_2k.jpg", srgb: true, flipY: true, mips: true, mirrorX: true);
@@ -50,27 +50,27 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         //_hdr_Skybox.Exposure = 0.5f;
         //_hdr_Skybox.Save("src/Textures/HDR/Skybox.hdrf");
         _mat_Skybox = new MaterialSkybox(_sh_Skybox);
-        _mat_Skybox.Save("src/Materials/Skybox.mat");
+        SaveBuiltin(_mat_Skybox, "src/Materials/Skybox.mat");
         _mat_SkyboxHdr = new MaterialSkybox(_sh_Skybox);
-        _mat_SkyboxHdr.Save("src/Materials/SkyboxHdr.mat");
+        SaveBuiltin(_mat_SkyboxHdr, "src/Materials/SkyboxHdr.mat");
 
         _sh_Reflection = new Shader("src/Shaders/Lit_Vertex.shader", 
             "src/Shaders/Reflection_Fragment.shader", "Reflection", isLit: false);
-        _sh_Reflection.Save("src/Shaders/Reflection.shader");
+        SaveBuiltin(_sh_Reflection, "src/Shaders/Reflection.shader");
         _mat_Reflection = new Material(_sh_Reflection);
-        _mat_Reflection.Save("src/Materials/Reflection.mat");
+        SaveBuiltin(_mat_Reflection, "src/Materials/Reflection.mat");
         ///
         _sh_ShadowDepth = new Shader("src/Shaders/ShadowDepth_Vertex.shader", 
             "src/Shaders/ShadowDepth_Fragment.shader", "ShadowDepth", isLit: false);
-        _sh_ShadowDepth.Save("src/Shaders/ShadowDepth.shader");
+        SaveBuiltin(_sh_ShadowDepth, "src/Shaders/ShadowDepth.shader");
         _mat_ShadowDepth = new Material(_sh_ShadowDepth);
-        _mat_ShadowDepth.Save("src/Materials/ShadowDepth.mat");
+        SaveBuiltin(_mat_ShadowDepth, "src/Materials/ShadowDepth.mat");
         ///
         _sh_PointShadowDepth = new Shader("src/Shaders/PointShadowDepth_Vertex.shader", 
             "src/Shaders/PointShadowDepth_Fragment.shader", "PointShadowDepth", isLit: false);
-        _sh_PointShadowDepth.Save("src/Shaders/PointShadowDepth.shader");
+        SaveBuiltin(_sh_PointShadowDepth, "src/Shaders/PointShadowDepth.shader");
         _mat_PointShadowDepth = new Material(_sh_PointShadowDepth);
-        _mat_PointShadowDepth.Save("src/Materials/PointShadowDepth.mat");
+        SaveBuiltin(_mat_PointShadowDepth, "src/Materials/PointShadowDepth.mat");
 
         _mesh_Cube = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Cube.fbx"))!;
         _mesh_Sphere = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Sphere.fbx"))!;
@@ -81,56 +81,56 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mesh_Cone = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Cone.fbx"))!;
 
         _sh_Text = new Shader("src/Shaders/UI/Text_Vertex.shader", "src/Shaders/UI/Text_Fragment.shader", "Text");
-        _sh_Text.Save("src/Shaders/UI/Text.shader");
+        SaveBuiltin(_sh_Text, "src/Shaders/UI/Text.shader");
         _mat_Text = new Material(_sh_Text);
         _mat_Text.SetInt(Shader.uTexture, 0);
         _mat_Text.SetVector3(uColor, Constants.textRendererColor);
-        _mat_Text.Save("src/Materials/UI/Text.mat");
+        SaveBuiltin(_mat_Text, "src/Materials/UI/Text.mat");
         _font_Futura = File.ReadAllBytes(Dirs.ResolveAssetPath("src/Fonts/FuturaCyrillicMedium.ttf"));
 
         /// Editor
         _mat_Smooth = new Material(_mat_Lit) { Name = "Smooth", };
         _mat_Smooth.SetFloat(uSmoothness, 1);
-        _mat_Smooth.Save("src/Materials/Smooth.mat");
+        SaveBuiltin(_mat_Smooth, "src/Materials/Smooth.mat");
         ///
         _mat_Matt = new Material(_mat_Lit) { Name = "Matt", };
         _mat_Matt.SetFloat(uSmoothness, 0);
-        _mat_Matt.Save("src/Materials/Matt.mat");
+        SaveBuiltin(_mat_Matt, "src/Materials/Matt.mat");
         ///
         _mat_Metallic = new Material(_mat_Lit) { Name = "Metallic", };
         _mat_Metallic.SetVector3(uColor, Constants.gray);
         _mat_Metallic.SetFloat(uMetallic, 1);
-        _mat_Metallic.Save("src/Materials/Metallic.mat");
+        SaveBuiltin(_mat_Metallic, "src/Materials/Metallic.mat");
         ///
         _mat_MaterialPreview = new Material(_mat_Lit) { Name = "Material_Preview", };
         _mat_MaterialPreview.SetVector3(uColor, Constants.white);
         _mat_MaterialPreview.SetFloat(uSmoothness, 1);
         _mat_MaterialPreview.SetFloat(uMetallic, 1);
-        _mat_MaterialPreview.Save("src/Materials/Material_Preview.mat");
+        SaveBuiltin(_mat_MaterialPreview, "src/Materials/Material_Preview.mat");
         ///
         _mat_LitWhite = new Material(_sh_Lit_Instanced) { Name = "Lit_White", };
         _mat_LitWhite.SetVector3(uColor, Constants.white);
-        _mat_LitWhite.Save("src/Materials/Lit_White.mat");
+        SaveBuiltin(_mat_LitWhite, "src/Materials/Lit_White.mat");
         ///
         _mat_LitBlack = new Material(_sh_Lit_Instanced) { Name = "Lit_Black", };
         _mat_LitBlack.SetVector3(uColor, Constants.black);
-        _mat_LitBlack.Save("src/Materials/Lit_Black.mat");
+        SaveBuiltin(_mat_LitBlack, "src/Materials/Lit_Black.mat");
         ///
         _mat_LitGray = new Material(_sh_Lit_Instanced) { Name = "Lit_Gray", };
         _mat_LitGray.SetVector3(uColor, Constants.gray);
-        _mat_LitGray.Save("src/Materials/Lit_Gray.mat");
+        SaveBuiltin(_mat_LitGray, "src/Materials/Lit_Gray.mat");
         ///
         _mat_LitRed = new Material(_sh_Lit_Instanced) { Name = "Lit_Red", };
         _mat_LitRed.SetVector3(uColor, Constants.red);
-        _mat_LitRed.Save("src/Materials/Lit_Red.mat");
+        SaveBuiltin(_mat_LitRed, "src/Materials/Lit_Red.mat");
         ///
         _mat_LitGreen = new Material(_sh_Lit_Instanced) { Name = "Lit_Green", };
         _mat_LitGreen.SetVector3(uColor, Constants.green);
-        _mat_LitGreen.Save("src/Materials/Lit_Green.mat");
+        SaveBuiltin(_mat_LitGreen, "src/Materials/Lit_Green.mat");
         ///
         _mat_LitBlue = new Material(_sh_Lit_Instanced) { Name = "Lit_Blue", };
         _mat_LitBlue.SetVector3(uColor, Constants.blue);
-        _mat_LitBlue.Save("src/Materials/Lit_Blue.mat");
+        SaveBuiltin(_mat_LitBlue, "src/Materials/Lit_Blue.mat");
 
         _mesh_Torus = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Torus.fbx"))!;
         _mesh_Suzanne = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Suzanne.fbx"))!;
@@ -139,59 +139,59 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         /// Post-Process Effects
         _sh_Tonemap = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Tonemap_Fragment.shader", "Tonemap");
-        _sh_Tonemap.Save("src/Shaders/Tonemap.shader");
+        SaveBuiltin(_sh_Tonemap, "src/Shaders/Tonemap.shader");
         _mat_Tonemap = new Material(_sh_Tonemap);
-        _mat_Tonemap.Save("src/Materials/Tonemap.mat");
+        SaveBuiltin(_mat_Tonemap, "src/Materials/Tonemap.mat");
 
         _sh_Depth = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Depth_Fragment.shader", "Depth");
-        _sh_Depth.Save("src/Shaders/Depth.shader");
+        SaveBuiltin(_sh_Depth, "src/Shaders/Depth.shader");
         _mat_Depth = new Material(_sh_Depth);
-        _mat_Depth.Save("src/Materials/Depth.mat");
+        SaveBuiltin(_mat_Depth, "src/Materials/Depth.mat");
 
         _sh_Grayscale = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Grayscale_Fragment.shader", "Grayscale");
-        _sh_Grayscale.Save("src/Shaders/Grayscale.shader");
+        SaveBuiltin(_sh_Grayscale, "src/Shaders/Grayscale.shader");
         _mat_Grayscale = new Material(_sh_Grayscale);
-        _mat_Grayscale.Save("src/Materials/Grayscale.mat");
+        SaveBuiltin(_mat_Grayscale, "src/Materials/Grayscale.mat");
 
         _sh_Fxaa = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Fxaa_Fragment.shader", "FXAA");
-        _sh_Fxaa.Save("src/Shaders/Fxaa.shader");
+        SaveBuiltin(_sh_Fxaa, "src/Shaders/Fxaa.shader");
         _mat_Fxaa = new MaterialFxaa(_sh_Fxaa);
-        _mat_Fxaa.Save("src/Materials/Fxaa.mat");
+        SaveBuiltin(_mat_Fxaa, "src/Materials/Fxaa.mat");
 
         _sh_SSAO = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/SSAO_Fragment.shader", "SSAO");
-        _sh_SSAO.Save("src/Shaders/SSAO.shader");
+        SaveBuiltin(_sh_SSAO, "src/Shaders/SSAO.shader");
         _mat_SSAO = new MaterialSSAO(_sh_SSAO);
-        _mat_SSAO.Save("src/Materials/SSAO.mat");
+        SaveBuiltin(_mat_SSAO, "src/Materials/SSAO.mat");
 
         _sh_SSAO_Blur = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/SSAO_Blur_Fragment.shader", "SSAO_Blur");
-        _sh_SSAO_Blur.Save("src/Shaders/SSAO_Blur.shader");
+        SaveBuiltin(_sh_SSAO_Blur, "src/Shaders/SSAO_Blur.shader");
         _mat_SSAO_Blur = new MaterialSSAOBlur(_sh_SSAO_Blur);
-        _mat_SSAO_Blur.Save("src/Materials/SSAO_Blur.mat");
+        SaveBuiltin(_mat_SSAO_Blur, "src/Materials/SSAO_Blur.mat");
 
         _sh_SSAO_Composite = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/SSAO_Composite_Fragment.shader", "SSAO_Composite");
-        _sh_SSAO_Composite.Save("src/Shaders/SSAO_Composite.shader");
+        SaveBuiltin(_sh_SSAO_Composite, "src/Shaders/SSAO_Composite.shader");
         _mat_SSAO_Composite = new MaterialSSAOComposite(_sh_SSAO_Composite);
-        _mat_SSAO_Composite.Save("src/Materials/SSAO_Composite.mat");
+        SaveBuiltin(_mat_SSAO_Composite, "src/Materials/SSAO_Composite.mat");
 
         _sh_Vignette = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Vignette_Fragment.shader", "Vignette");
-        _sh_Vignette.Save("src/Shaders/Vignette.shader");
+        SaveBuiltin(_sh_Vignette, "src/Shaders/Vignette.shader");
         _mat_Vignette = new Material(_sh_Vignette);
         _mat_Vignette.SetFloat("uVignetteIntensity", 0.5f);
         _mat_Vignette.SetFloat("uVignetteRadius", 0.35f);
         _mat_Vignette.SetFloat("uVignetteSoftness", 1f);
         _mat_Vignette.SetVector3("uVignetteColor", Vector3.Zero);
-        _mat_Vignette.Save("src/Materials/Vignette.mat");
+        SaveBuiltin(_mat_Vignette, "src/Materials/Vignette.mat");
 
         _sh_CameraFocus = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/CameraFocus_Fragment.shader", "CameraFocus");
-        _sh_CameraFocus.Save("src/Shaders/CameraFocus.shader");
+        SaveBuiltin(_sh_CameraFocus, "src/Shaders/CameraFocus.shader");
         _mat_CameraFocus = new MaterialCameraFocus(_sh_CameraFocus);
         _mat_CameraFocus.SetInt(Shader.uDepth, 1);
         //_mat_CameraFocus.SetFloat("uNear", Renderer.Instance.Camera.PlaneNear);
@@ -200,11 +200,20 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mat_CameraFocus.SetFloat("uFocusRange", 5f);
         _mat_CameraFocus.SetFloat("uBokehRadius", 3f);
         //_mat_CameraFocus.SetVector2("uTexelSize", new Vector2(1f/Renderer.Instance.Width, 1f/Renderer.Instance.Height));
-        _mat_CameraFocus.Save("src/Materials/CameraFocus.mat");
+        SaveBuiltin(_mat_CameraFocus, "src/Materials/CameraFocus.mat");
 
         _tex_Test = Texture.Load("src/Textures/RGBA_Test.png");
         _tex_Black = Texture.Load("src/Textures/Black.png");
         _tex_White = Texture.Load("src/Textures/White.png");
+    }
+
+    /// Built-in shaders/materials are generated defaults, not authoritative copies. They are
+    /// written only when missing: re-saving every launch silently overwrote project edits to
+    /// these files. Path is still assigned so references to built-ins stay path-based.
+    private static void SaveBuiltin (IAsset asset, string path) {
+        asset.Path = path;
+        if (File.Exists(Dirs.ResolveAssetWritePath(path))) return;
+        asset.Save(path);
     }
 
 

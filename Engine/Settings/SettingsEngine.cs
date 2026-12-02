@@ -57,7 +57,15 @@ public class SettingsEngine {
     static bool SettingsLoad<T> () where T : SettingsEngine, new() {
         if (!File.Exists(SettingsEngine.settingsPath)) return false;
 
-        SettingsEngine? Settings = Json.ReadSettings<T>(SettingsEngine.settingsPath);
+        SettingsEngine? Settings;
+        try {
+            Settings = Json.ReadSettings<T>(SettingsEngine.settingsPath);
+        } catch (Exception exception) {
+            /// A corrupt or half-written settings file must not stop the engine from starting;
+            /// SettingsInit falls back to creating defaults when this returns false.
+            Log.log($"Failed to load settings '{SettingsEngine.settingsPath}': {exception.Message}", LogType.error);
+            return false;
+        }
         if (Settings is null) return false;
 
         SettingsEngine.Settings = Settings.LoadUnpack();
