@@ -387,14 +387,34 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
             layer.Pending.Remove(task.Coord);
         // else a newer task was already chained in for this coord - leave the dict pointing at it
 
+        /// A faulted task used to be reported exactly like a successful one, so a failed load
+        /// marked the chunk Ready with no objects behind it (and fired de_ChunkLoaded for data
+        /// that was never generated). Surface the failure instead.
+        System.Threading.Tasks.Task? running = task.Running;
+        bool faulted = running is { IsFaulted: true };
+        if (faulted) {
+            Exception exception = running!.Exception!.GetBaseException();
+            Log.log($"Chunk {task.Type} failed for {layer.Name} {task.Coord}: {exception.Message}", LogType.error);
+        }
+
         switch (task.Type) {
             case ChunkTaskType.Load:
+                if (faulted) {
+                    /// Stay unloaded so a later Resync can retry it; still count it as finished
+                    /// so permanent mode cannot hang waiting for its initial load.
+                    layer.States[task.Coord] = ChunkState.None;
+                    if (IsPermanentChunks && 0 < _initialLoadRemaining && --_initialLoadRemaining == 0)
+                        de_ChunksLoaded?.Invoke();
+                    break;
+                }
                 layer.States[task.Coord] = ChunkState.Ready;
                 de_ChunkLoaded?.Invoke(layer, task.Coord);
                 if (IsPermanentChunks && 0 < _initialLoadRemaining && --_initialLoadRemaining == 0)
                     de_ChunksLoaded?.Invoke();
                 break;
             case ChunkTaskType.Save:
+                /// The chunk is still live in memory; a failed write loses persistence, not the
+                /// loaded data, so it stays Ready (and may be saved again later).
                 layer.States[task.Coord] = ChunkState.Ready;
                 break;
             case ChunkTaskType.Unload:
@@ -501,8 +521,10 @@ public class ChunksGrid : Component, IUpdate, IUpdateAtFreeze, ICustomLoad<Chunk
         layer.GetState(coord) != ChunkState.None || layer.Pending.ContainsKey(coord);
 
 
+    /// ICustomLoad contract - no loader consumes it yet (chunk grids are normally read by
+    /// Prefab's field-fill pass), but it must return a grid rather than call itself.
     public static ChunksGrid? Load (string path, int part = 100) {
-        return Load(path);
+        return Json.Read<ChunksGrid>(path, withPrivate: true);
     }
 
 

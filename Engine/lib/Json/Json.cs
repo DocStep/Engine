@@ -73,8 +73,9 @@ public static class Json {
         }
         return JsonConvert.DeserializeObject<T>(json, withPrivate ? JsonSettings_Private : JsonSettings_General);
     }
-    public async static System.Threading.Tasks.Task<T> ReadAsync<T> (string path, bool withPrivate = false) {
-        return await Json.ReadAsync<T>(path, withPrivate);
+    public async static System.Threading.Tasks.Task<T?> ReadAsync<T> (string path, bool withPrivate = false) {
+        string json = await File.ReadAllTextAsync(path);
+        return JsonConvert.DeserializeObject<T>(json, withPrivate ? JsonSettings_Private : JsonSettings_General);
     }
 
     public static T? Convert<T> (string json, bool withPrivate = false) {
