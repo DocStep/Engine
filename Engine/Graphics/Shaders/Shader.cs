@@ -100,6 +100,12 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] private readonly Dictionary<string, int> _locations = new();
     [JsonIgnore, Hide] public int Generation { get; private set; }
 
+    /// <summary>
+    /// Renderer view version whose scene-level uniforms (camera matrices, lights, shadows) are
+    /// currently uploaded to this program. Lets many materials sharing one shader skip the upload.
+    /// </summary>
+    [JsonIgnore, Hide] internal int SceneUniformVersion = int.MinValue;
+
     [JsonIgnore, Hide] private readonly GL GL;
     [JsonIgnore, Hide] public uint _program { get; private set; }
     [JsonIgnore, Hide] private readonly Dictionary<string, int> _textureUnits = new();
@@ -395,9 +401,10 @@ public class Shader : IAsset<Shader> {
         //var err = GL.GetError();
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetFloat)} {err}", LogType.warning);
     }
-    public void SetFloatArray (string name, float[] values) {
+    public void SetFloatArray (string name, float[] values) => SetFloatArray(name, values, values.Length);
+    public void SetFloatArray (string name, float[] values, int count) {
         int location = GetLocation(name);
-        GL.Uniform1(location, (uint)values.Length, values);
+        GL.Uniform1(location, (uint)count, values);
 
         //var err = GL.GetError();
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetFloatArray)} {err}", LogType.warning);
@@ -432,9 +439,11 @@ public class Shader : IAsset<Shader> {
         //var err = GL.GetError();
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetVector3)} {err}", LogType.warning);
     }
-    public void SetVector3Array (string name, Vector3[] values) {
+    public void SetVector3Array (string name, Vector3[] values) => SetVector3Array(name, values, values.Length);
+    public void SetVector3Array (string name, Vector3[] values, int count) {
+        if (count <= 0) return;
         int location = GetLocation(name);
-        GL.Uniform3(location, (uint)values.Length, ref values[0].X);
+        GL.Uniform3(location, (uint)count, ref values[0].X);
 
         //var err = GL.GetError();
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetVector3Array)} {err}", LogType.warning);

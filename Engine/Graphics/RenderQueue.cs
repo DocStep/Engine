@@ -10,6 +10,8 @@ public sealed class RenderQueue {
     private readonly List<RenderData> renderInfos = new List<RenderData>();
     private int[] indices = [];
     private ulong[] keys = [];
+    /// <summary>True after a depth-only Build: runs are grouped by mesh, ignoring material.</summary>
+    private bool depthGrouping;
 
     /// Number of visible items after Build
     public int Count { get; private set; }
@@ -29,14 +31,19 @@ public sealed class RenderQueue {
         Count = 0;
     }
 
-    /// Cull + build keys + sort
-    public void Build (in Frustum frustum, Vector3 camPos, float minSize = 0f) {
-        int total = renderInfos.Count;
+    /// <summary>Cull + build keys + sort. <paramref name="limit"/> caps the raw items considered.</summary>
+    /// <param name="depthOnly">
+    /// Depth passes use one fixed material, so grouping by mesh alone batches more instances
+    /// than the material-based key does.
+    /// </param>
+    public void Build (in Frustum frustum, Vector3 camPos, float minSize = 0f, int limit = int.MaxValue, bool depthOnly = false) {
+        int total = Math.Min(renderInfos.Count, limit);
         if (indices.Length < total) {
             indices = new int[total];
             keys = new ulong[total];
         }
 
+        depthGrouping = depthOnly;
         Span<RenderData> items = CollectionsMarshal.AsSpan(renderInfos);
         Count = 0;
         for (int i = 0; i < total; i++) {
@@ -53,7 +60,7 @@ public sealed class RenderQueue {
             } /// UI is screen-space, so the world-space frustum test doesn't apply
 
             indices[Count] = i;
-            keys[Count] = MakeSortKey(info, camPos);
+            keys[Count] = depthOnly ? MakeDepthSortKey(info) : MakeSortKey(info, camPos);
             Count++;
         }
 
@@ -71,12 +78,24 @@ public sealed class RenderQueue {
         int end = start + 1;
         while (end < Count) {
             ref readonly RenderData next = ref this[end];
-            if (!ReferenceEquals(next.mesh, first.mesh) || !ReferenceEquals(next.material, first.material)
-                || next.indexOffset != first.indexOffset || next.indexCount != first.indexCount
-                || next.primitiveType != first.primitiveType) break;
+            if (!ReferenceEquals(next.mesh, first.mesh) || next.indexOffset != first.indexOffset
+                || next.indexCount != first.indexCount || next.primitiveType != first.primitiveType) break;
+            if (depthGrouping) {
+                /// Depth passes bind one shared depth material, so differing materials don't split
+                /// a run — but a run must still never reach across the opaque/transparent boundary
+                if (next.material.Pass != first.material.Pass) break;
+            } else if (!ReferenceEquals(next.material, first.material)) break;
             end++;
         }
         return end;
+    }
+
+    /// <summary>Depth-only ordering: pass | mesh | index range. The material is irrelevant.</summary>
+    static ulong MakeDepthSortKey (in RenderData info) {
+        return ((ulong)info.material.Pass & 3UL) << 62
+            | ((ulong)info.mesh.Id_Renderer & 0xFFFFFFUL) << 40
+            | ((ulong)(uint)info.indexOffset & 0xFFFFFUL) << 20
+            | ((ulong)(uint)info.indexCount & 0xFFFFFUL);
     }
 
     /// Opaque/UI: pass 2 bits | shader 22 bits | material 20 bits | mesh 20 bits

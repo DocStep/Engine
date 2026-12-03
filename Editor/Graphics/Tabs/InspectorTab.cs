@@ -57,6 +57,13 @@ public class InspectorTab : IEditorTab {
         ImGui.InputTextWithHint("##filter", "Search...", ref _componentFilter, 64);
 
         if (ImGui.BeginChild("##list", new Vector2(220, 240))) {
+            /// Scripts live in the game project, so offer creating one from here too
+            if (ImGui.Selectable("New Script...")) {
+                ImGui.CloseCurrentPopup();
+                ScriptCreator.Request();
+            }
+            ImGui.Separator();
+
             foreach (Type type in GetAddableComponents()) {
                 if (_componentFilter.Length > 0 && !type.Name.Contains(_componentFilter, StringComparison.OrdinalIgnoreCase))
                     continue;

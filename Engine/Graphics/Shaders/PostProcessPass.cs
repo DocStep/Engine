@@ -27,10 +27,12 @@ public class PostProcessPass {
         Material.shader.SetInt(Shader.uScene, 0);
         Material.shader.SetInt(Shader.uDepth, 1);
 
-        // Bind scene normal texture only when the shader actually expects it (avoid unit collisions)
+        // Bind scene normal texture only when the shader actually expects it (avoid unit collisions).
+        // Secondary views have their own stack, so ask the stack being rendered, not the primary one.
         if (Material.shader.ActiveUniforms.ContainsKey(Shader.uNormal)) {
             Renderer.GL.ActiveTexture(TextureUnit.Texture2);
-            Renderer.GL.BindTexture(TextureTarget.Texture2D, Renderer.Instance.PostProcess.SceneNormalTexture);
+            Renderer.GL.BindTexture(TextureTarget.Texture2D,
+                Renderer.Instance.ActiveViewStack?.SceneNormalTexture ?? Renderer.Instance.PostProcess.SceneNormalTexture);
             Material.shader.SetInt(Shader.uNormal, 2);
         }
 

@@ -104,6 +104,14 @@ public static class Lighting {
     }
 
 
+    /// <summary>Reused upload buffers — this runs once per view per lit shader, never per material</summary>
+    [Hide] private static Vector3[] _sunDir = [], _sunColor = [], _pointPos = [], _pointColor = [];
+    [Hide] private static float[] _sunIntensity = [], _sunShadow = [], _pointIntensity = [], _pointRange = [], _pointSlot = [];
+
+    private static void EnsureCapacity<T> (ref T[] buffer, int count) {
+        if (buffer.Length < count) buffer = new T[Math.Max(count, 8)];
+    }
+
     public static void SetSceneUniformsLit (Shader shader) {
         if (!shader.isLit) return;
 
@@ -111,55 +119,61 @@ public static class Lighting {
         if (renderer.Camera is null) return;
 
         //Log.log(shader.Name, shader.Id_Renderer);
-        List<SunLight> enabledLights = SunLights.Where(l => l.Enabled).ToList();
-        int count = Math.Min(enabledLights.Count, SunLights_Max);
+        int maxSun = Math.Min(SunLights.Count, SunLights_Max);
+        EnsureCapacity(ref _sunDir, maxSun);
+        EnsureCapacity(ref _sunColor, maxSun);
+        EnsureCapacity(ref _sunIntensity, maxSun);
+        EnsureCapacity(ref _sunShadow, maxSun);
+
+        int count = 0;
         float sunLightIntensityAvg = 0;
+        for (int i = 0; i < SunLights.Count && count < maxSun; i++) {
+            SunLight light = SunLights[i];
+            if (!light.Enabled) continue;
+
+            _sunDir[count] = Mathf.QuaternionToDirection(light.Rotation);
+            _sunColor[count] = light.Color;
+            _sunIntensity[count] = light.Intensity;
+            _sunShadow[count] = light == renderer.SunShadowLight ? light.ShadowStrength : 0f; /// only the sun that was really rendered
+            sunLightIntensityAvg += light.Intensity;
+            count++;
+        }
+        sunLightIntensityAvg /= Math.Max(1, count);
+
         if (0 < count) {
-            Vector3[] dirs = new Vector3[count];
-            Vector3[] colors = new Vector3[count];
-            float[] intensities = new float[count];
-            float[] sunShadow = new float[count];
-
-            for (int i = 0; i < count; i++) {
-                SunLight light = enabledLights[i];
-                dirs[i] = Mathf.QuaternionToDirection(light.Rotation);
-                colors[i] = light.Color;
-                intensities[i] = light.Intensity;
-                sunShadow[i] = light == renderer.SunShadowLight ? light.ShadowStrength : 0f; /// only the sun that was really rendered
-                sunLightIntensityAvg += light.Intensity;
-            }
-            sunLightIntensityAvg /= Math.Max(1, count);
-
-            shader.SetVector3Array(uSunLightDir, dirs);
-            shader.SetVector3Array(uSunLightColor, colors);
-            shader.SetFloatArray(uSunLightIntensity, intensities);
-            shader.SetFloatArray(uSunShadow, sunShadow);
+            shader.SetVector3Array(uSunLightDir, _sunDir, count);
+            shader.SetVector3Array(uSunLightColor, _sunColor, count);
+            shader.SetFloatArray(uSunLightIntensity, _sunIntensity, count);
+            shader.SetFloatArray(uSunShadow, _sunShadow, count);
         }
         shader.SetInt(uSunLightCount, count);
 
-        List<PointLight> enabledPointLights = PointLights.Where(l => l.Enabled).ToList();
-        int pointCount = Math.Min(enabledPointLights.Count, PointLights_Max);
+        int maxPoint = Math.Min(PointLights.Count, PointLights_Max);
+        EnsureCapacity(ref _pointPos, maxPoint);
+        EnsureCapacity(ref _pointColor, maxPoint);
+        EnsureCapacity(ref _pointIntensity, maxPoint);
+        EnsureCapacity(ref _pointRange, maxPoint);
+        EnsureCapacity(ref _pointSlot, maxPoint);
+
+        int pointCount = 0;
+        for (int i = 0; i < PointLights.Count && pointCount < maxPoint; i++) {
+            PointLight light = PointLights[i];
+            if (!light.Enabled) continue;
+
+            _pointPos[pointCount] = light.Position;
+            _pointColor[pointCount] = light.Color;
+            _pointIntensity[pointCount] = light.Intensity;
+            _pointRange[pointCount] = light.Range;
+            _pointSlot[pointCount] = Array.IndexOf(renderer.PointShadows.Slots, light); /// -1 = no cube for this light
+            pointCount++;
+        }
+
         if (0 < pointCount) {
-            Vector3[] positions = new Vector3[pointCount];
-            Vector3[] colors = new Vector3[pointCount];
-            float[] intensities = new float[pointCount];
-            float[] ranges = new float[pointCount];
-            float[] pointSlot = new float[pointCount];
-
-            for (int i = 0; i < pointCount; i++) {
-                PointLight light = enabledPointLights[i];
-                positions[i] = light.Position;
-                colors[i] = light.Color;
-                intensities[i] = light.Intensity;
-                ranges[i] = light.Range;
-                pointSlot[i] = Array.IndexOf(renderer.PointShadows.Slots, light); /// -1 = no cube for this light
-            }
-
-            shader.SetVector3Array(uPointLightColor, colors);
-            shader.SetFloatArray(uPointLightIntensity, intensities);
-            shader.SetVector3Array(uPointLightPos, positions);
-            shader.SetFloatArray(uPointLightRange, ranges);
-            shader.SetFloatArray(uPointShadowSlot, pointSlot);
+            shader.SetVector3Array(uPointLightColor, _pointColor, pointCount);
+            shader.SetFloatArray(uPointLightIntensity, _pointIntensity, pointCount);
+            shader.SetVector3Array(uPointLightPos, _pointPos, pointCount);
+            shader.SetFloatArray(uPointLightRange, _pointRange, pointCount);
+            shader.SetFloatArray(uPointShadowSlot, _pointSlot, pointCount);
         }
         shader.SetInt(uPointLightCount, pointCount);
 

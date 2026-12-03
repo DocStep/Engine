@@ -25,7 +25,8 @@ public class MaterialCameraFocus : Material {
         //shader.SetFloat(FocusDistance, focusDistance);
         //shader.SetFloat(FocusRange, focusRange);
         //shader.SetFloat(BokehRadius, bokehRadius);
-        shader.SetVector2(Shader.uTexelSize, new Vector2(1f/Renderer.Instance.Width, 1f/Renderer.Instance.Height));
+        Vector2 viewSize = Renderer.Instance.ActiveViewSize;
+        shader.SetVector2(Shader.uTexelSize, new Vector2(1f/viewSize.X, 1f/viewSize.Y));
     }
 
 }

@@ -19,8 +19,6 @@ public class ExplorerTab : IEditorTab {
     private static string? _renamePath;
     private static string _renameName = string.Empty;
     private static bool _renamePopupRequested;
-    private static bool _scriptPopupRequested;
-    private static string _scriptName = "NewScript";
 
     /// <summary>Left folder tree width, dragged with the splitter.</summary>
     private static float _treeWidth = 200f;
@@ -52,13 +50,12 @@ public class ExplorerTab : IEditorTab {
             _selectedFolder = Dirs.AssetsPath;
 
         ApplyPendingReveal();
-        DrawToolbar();
 
         Vector2 avail = ImGui.GetContentRegionAvail();
         float maxTreeWidth = MathF.Max(80f, avail.X - 120f);
         _treeWidth = Math.Clamp(_treeWidth, 80f, maxTreeWidth);
 
-        ImGui.BeginChild("##ExplorerTree", new Vector2(_treeWidth, avail.Y), ImGuiChildFlags.Border);
+        ImGui.BeginChild("##ExplorerTree", new Vector2(_treeWidth, avail.Y));
         DrawFolderTree();
         ImGui.EndChild();
 
@@ -66,23 +63,13 @@ public class ExplorerTab : IEditorTab {
         DrawSplitter(avail, maxTreeWidth);
         ImGui.SameLine(0f, 2f);
 
-        ImGui.BeginChild("##ExplorerFiles", new Vector2(0f, avail.Y), ImGuiChildFlags.Border);
+        ImGui.BeginChild("##ExplorerFiles", new Vector2(0f, avail.Y));
         DrawFilesPane();
         ImGui.EndChild();
 
         DrawPendingPopups();
 
         ImGui.End();
-    }
-
-    private static void DrawToolbar () {
-        if (ImGui.Button("Create Script")) {
-            _scriptName = "NewScript";
-            _scriptPopupRequested = true;
-        }
-        ImGui.SameLine();
-        ImGui.TextDisabled(GetDisplayPath(_selectedFolder));
-        ImGui.Separator();
     }
 
     private void DrawSplitter (Vector2 avail, float maxTreeWidth) {
@@ -111,7 +98,12 @@ public class ExplorerTab : IEditorTab {
     private void DrawFolderNode (string path, string label) {
         if (_forceOpen.Contains(path)) ImGui.SetNextItemOpen(true);
 
-        bool open = ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth);
+        /// A folder with no subfolders is drawn as a leaf so it has no unfold triangle
+        bool hasChildren = HasVisibleSubdirectories(path);
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
+        if (!hasChildren) flags |= ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen;
+
+        bool open = ImGui.TreeNodeEx(label, flags);
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) SelectFolder(path);
 
         DrawFolderDropTarget(path);
@@ -122,15 +114,25 @@ public class ExplorerTab : IEditorTab {
             ImGui.EndPopup();
         }
 
-        if (open) {
+        if (open && hasChildren) {
             foreach (string dir in Directory.GetDirectories(path)) {
                 string name = Path.GetFileName(dir);
-                if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsHiddenDirectory(name)) continue;
                 DrawFolderNode(dir, name);
             }
             ImGui.TreePop();
         }
+    }
+
+    private static bool IsHiddenDirectory (string name) {
+        return string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasVisibleSubdirectories (string path) {
+        foreach (string dir in Directory.GetDirectories(path))
+            if (!IsHiddenDirectory(Path.GetFileName(dir))) return true;
+        return false;
     }
 
     private void DrawFilesPane () {
@@ -140,7 +142,6 @@ public class ExplorerTab : IEditorTab {
         }
 
         ImGui.TextDisabled(GetDisplayPath(_selectedFolder));
-        ImGui.Separator();
 
         foreach (string dir in Directory.GetDirectories(_selectedFolder)) {
             string name = Path.GetFileName(dir);
@@ -183,15 +184,15 @@ public class ExplorerTab : IEditorTab {
             }
 
             if (ImGui.BeginPopupContextItem($"##FileContext_{file}")) {
-                if (IsSceneFile(file) && ImGui.MenuItem("Open")) OpenScene(file);
+                if (IsPrefabFile(file) && ImGui.MenuItem("Open in Prefab Viewer")) PrefabTab.OpenPreview(file);
+                else if (IsSceneFile(file) && ImGui.MenuItem("Open")) OpenScene(file);
                 if (ImGui.MenuItem("Rename")) QueueRename(file);
                 ImGui.EndPopup();
             }
 
-            if (IsSceneFile(file)
-                && ImGui.IsItemHovered()
-                && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
-                OpenScene(file);
+            if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
+                if (IsPrefabFile(file)) PrefabTab.OpenPreview(file);
+                else if (IsSceneFile(file)) OpenScene(file);
             }
         }
 
@@ -212,11 +213,15 @@ public class ExplorerTab : IEditorTab {
         _selectedFile = null;
     }
 
-    private static string GetDisplayPath (string path) {
+    /// <summary>Asset-tree path without the project's src/ prefix; "/" is the tree root.</summary>
+    internal static string GetDisplayPath (string path) {
         string root = Dirs.AssetsPath;
+        if (string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar),
+                Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            return "/";
         if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-            return "src" + path[root.Length..];
-        return path;
+            return "/" + path[root.Length..].Replace('\\', '/').TrimStart('/');
+        return path.Replace('\\', '/');
     }
 
     /// <summary>Selects and expands the given asset path in the Explorer.</summary>
@@ -316,25 +321,6 @@ public class ExplorerTab : IEditorTab {
             }
             ImGui.EndPopup();
         }
-
-        if (_scriptPopupRequested) {
-            ImGui.OpenPopup("ExplorerCreateScript");
-            _scriptPopupRequested = false;
-        }
-        bool scriptOpen = true;
-        if (ImGui.BeginPopupModal("ExplorerCreateScript", ref scriptOpen, ImGuiWindowFlags.AlwaysAutoResize)) {
-            ImGui.TextUnformatted("Script name");
-            ImGui.SetNextItemWidth(320f);
-            bool submitted = ImGui.InputText("##ScriptName", ref _scriptName, 256,
-                ImGuiInputTextFlags.EnterReturnsTrue);
-            if (submitted || ImGui.Button("Create")) {
-                ExecuteCreateScript();
-                ImGui.CloseCurrentPopup();
-            }
-            ImGui.SameLine();
-            if (ImGui.Button("Cancel")) ImGui.CloseCurrentPopup();
-            ImGui.EndPopup();
-        }
     }
 
     private static void ExecuteCreate () {
@@ -364,72 +350,6 @@ public class ExplorerTab : IEditorTab {
                 CreateMesh(_createDirectory, _createPrimitive, name);
                 break;
         }
-    }
-
-    private static void ExecuteCreateScript () {
-        string name = _scriptName.Trim();
-        if (string.IsNullOrWhiteSpace(name)) return;
-
-        string? directory = FindGameProjectDirectory();
-        if (directory is null) {
-            Log.log("Could not locate the game project to create a script in.", LogType.warning);
-            return;
-        }
-
-        string className = ToIdentifier(name);
-        string path = GetUniquePath(directory, className, ".cs");
-        File.WriteAllText(path, ScriptTemplate(className));
-        Log.log($"Script created: {path}");
-    }
-
-    /// <summary>Game project folder = the directory holding the game's .csproj.</summary>
-    private static string? FindGameProjectDirectory () {
-        string root = Dirs.ProjectRoot;
-        List<string> candidates = new();
-        candidates.AddRange(Directory.EnumerateFiles(root, "*.csproj", SearchOption.TopDirectoryOnly));
-        foreach (string directory in Directory.EnumerateDirectories(root))
-            candidates.AddRange(Directory.EnumerateFiles(directory, "*.csproj", SearchOption.TopDirectoryOnly));
-
-        string? project = candidates.FirstOrDefault(path => !IsEngineProject(path))
-            ?? candidates.FirstOrDefault();
-        return project is null ? null : Path.GetDirectoryName(project);
-    }
-
-    private static bool IsEngineProject (string projectPath) {
-        string name = Path.GetFileNameWithoutExtension(projectPath);
-        return string.Equals(name, "Editor", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(name, "Engine", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string ToIdentifier (string name) {
-        System.Text.StringBuilder builder = new(name.Length);
-        foreach (char c in name) {
-            if (char.IsLetterOrDigit(c) || c == '_') builder.Append(c);
-            else if (char.IsWhiteSpace(c) || c == '-') builder.Append('_');
-        }
-
-        string result = builder.ToString().Trim('_');
-        if (result.Length == 0) result = "NewScript";
-        if (char.IsDigit(result[0])) result = "_" + result;
-        return result;
-    }
-
-    private static string ScriptTemplate (string className) {
-        string nl = Environment.NewLine;
-        return string.Join(nl,
-            "using Engine;",
-            "",
-            "namespace Game;",
-            "",
-            "",
-            $"public class {className} : IActionScript_Update {{",
-            "",
-            "    public void Update_AS () {",
-            "",
-            "    }",
-            "",
-            "}",
-            "");
     }
 
     private static void QueueRename (string path) {
@@ -471,6 +391,7 @@ public class ExplorerTab : IEditorTab {
                 Dirs.Fonts);
             if (ImGui.MenuItem("Audio Clip")) QueueCreateFirstMatching(directory, CreateKind.Audio, "New Audio", ".wav",
                 Path.Combine(Dirs.AssetsPath, "Sounds"));
+            if (ImGui.MenuItem("Script")) ScriptCreator.Request();
             if (ImGui.MenuItem("Folder")) QueueCreate(directory, CreateKind.Folder, "New Folder", string.Empty);
 
             if (ImGui.BeginMenu("Mesh")) {
@@ -573,8 +494,12 @@ public class ExplorerTab : IEditorTab {
         return path;
     }
 
+    static bool IsPrefabFile (string path) {
+        return path.EndsWith(".prefab.json", StringComparison.OrdinalIgnoreCase);
+    }
+
     static bool IsSceneFile (string path) {
-        return string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase);
+        return string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase) && !IsPrefabFile(path);
     }
 
     static void OpenScene (string path) {

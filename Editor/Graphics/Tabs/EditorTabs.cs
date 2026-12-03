@@ -60,6 +60,10 @@ public static class EditorTabs {
         foreach (var tabKV in tabs) {
             if (tabKV.Value.isActive) {
                 IEditorTab tab = tabKV.Value;
+                /// Per tab, not once before the loop: SetNextWindowDockID only applies to the
+                /// next Begin, so a single call reaches whichever tab happens to draw first
+                /// and every other tab (Game, Prefab...) would open floating.
+                ImGui.SetNextWindowDockID(dockspaceId, ImGuiCond.FirstUseEver);
                 tab.Draw();
             }
         }

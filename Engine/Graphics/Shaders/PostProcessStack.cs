@@ -208,7 +208,8 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
         //SetDrawBuffer(_sceneFbo);
         SetSceneDrawBuffers();
-        Renderer.GL.Viewport(0, 0, (uint)Renderer.Instance.Width, (uint)Renderer.Instance.Height);
+        /// Own size, not the renderer's — a secondary stack (editor game view) may be smaller
+        Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
         Renderer.GL.ColorMask(true, true, true, true);
         Renderer.GL.Disable(EnableCap.Blend);
         Renderer.GL.Enable(EnableCap.DepthTest);
@@ -223,7 +224,7 @@ public class PostProcessStack : IDisposable {
     public void BindOutputForOverlay () {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, _outputFbo);
         SetDrawBuffer(_outputFbo);
-        Renderer.GL.Viewport(0, 0, (uint)Renderer.Instance.Width, (uint)Renderer.Instance.Height);
+        Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
 
         // Restore depth testing so overlays (gizmos, text) can depth-test against the scene
         // but don't write depth so we don't modify the copied scene depth buffer.
@@ -266,7 +267,7 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.Disable(EnableCap.DepthTest);
         Renderer.GL.ColorMask(true, true, true, true);
         Renderer.GL.DepthMask(false);
-        Renderer.GL.Viewport(0, 0, (uint)Renderer.Instance.Width, (uint)Renderer.Instance.Height);
+        Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
         Renderer.GL.Clear((uint)ClearBufferMask.ColorBufferBit);
     }
 
@@ -284,8 +285,8 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.BindFramebuffer(FramebufferTarget.DrawFramebuffer, targetFbo);
         SetDrawBuffer(targetFbo);
         Renderer.GL.BlitFramebuffer(
-            0, 0, Renderer.Instance.Width, Renderer.Instance.Height,
-            0, 0, Renderer.Instance.Width, Renderer.Instance.Height,
+            0, 0, _width, _height,
+            0, 0, _width, _height,
             ClearBufferMask.ColorBufferBit,
             BlitFramebufferFilter.Nearest);
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, targetFbo);
@@ -295,8 +296,8 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.BindFramebuffer(FramebufferTarget.DrawFramebuffer, targetFbo);
         SetDrawBuffer(targetFbo);
         Renderer.GL.BlitFramebuffer(
-            0, 0, Renderer.Instance.Width, Renderer.Instance.Height,
-            0, 0, Renderer.Instance.Width, Renderer.Instance.Height,
+            0, 0, _width, _height,
+            0, 0, _width, _height,
             ClearBufferMask.DepthBufferBit | ClearBufferMask.StencilBufferBit,
             BlitFramebufferFilter.Nearest);
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, targetFbo);

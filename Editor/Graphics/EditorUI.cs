@@ -133,12 +133,13 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         DrawToolbar();
         DrawCloseConfirmation();
         DrawSaveError();
+        ScriptCreator.Draw();
 
         uint dockspaceId = ImGui.GetID("MainDockspace");
         DrawDockHost(dockspaceId);
 
-        ImGui.SetNextWindowDockID(dockspaceId, ImGuiCond.FirstUseEver);
-
+        /// EditorTabs.Draw docks each tab itself — a single SetNextWindowDockID here
+        /// would only reach the first window submitted afterwards.
         EditorTabs.Draw(dockspaceId);
 
         //ImGui.ShowMetricsWindow();
@@ -211,7 +212,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         return false;
     }
     private bool OnNavBackRequest () {
-        if (!_closeConfirmed) _closeConfirmationRequested = true;
+        /// Escape never closes the editor on its own, and it only prompts when there are
+        /// actually unsaved changes — a freshly loaded scene is clean, so nothing pops up.
+        if (!_closeConfirmed && SceneManager.ActiveScene?.IsDirty == true)
+            _closeConfirmationRequested = true;
         return false;
     }
     private void DrawCloseConfirmation () {

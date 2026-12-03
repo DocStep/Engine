@@ -103,6 +103,27 @@ public class Renderer {
     protected readonly RenderQueue queue = new RenderQueue();
     protected Frustum frustum = new Frustum(); /// not readonly — a readonly struct field makes a defensive copy on every call
 
+    /// <summary>Queue entries that belong to the scene itself, before editor overlays were added</summary>
+    protected int sceneItemCount = int.MaxValue;
+    /// <summary>Queue entries the current view may draw (secondary views exclude overlays)</summary>
+    protected int viewItemLimit = int.MaxValue;
+    /// <summary>Post-process stack of the view being rendered right now</summary>
+    protected PostProcessStack viewPostProcess = null!;
+    /// <summary>Pixel size of the view being rendered — secondary views can differ from Stats.SceneSize</summary>
+    protected int viewWidth, viewHeight;
+    /// <summary>Stack of the view currently being rendered; null outside RenderView (e.g. in post-process passes)</summary>
+    public PostProcessStack? ActiveViewStack => viewPostProcess;
+    /// <summary>Pixel size of the view being rendered right now — post-process passes tile by this</summary>
+    public Vector2 ActiveViewSize => 0 < viewWidth && 0 < viewHeight
+        ? new Vector2(viewWidth, viewHeight)
+        : new Vector2(Width, Height);
+
+    /// <summary>
+    /// Bumped for every rendered view. Shaders use it to skip re-uploading the per-view
+    /// scene uniforms (camera matrices, lights, shadows) when several materials share a shader.
+    /// </summary>
+    public int ViewVersion { get; private set; } = 1;
+
     protected Matrix4x4[] instanceModelScratch = [];
 
     public RendererStats Stats = new RendererStats();
@@ -130,31 +151,27 @@ public class Renderer {
         }
         ComponentsManager.Instance.UpdateRenderComponents();
 
+        /// Editor overlays (collider wireframes etc.) append to the queue after the scene
+        /// data, so a secondary view can stop at this index and leave the gizmos out.
+        sceneItemCount = queue.Items.Count;
+
         de_PreRender?.Invoke();
 
         SetTargetSize();
 
-        PostProcess.Resize(Width, Height);
-
-        /// Camera Matrix
-        UpdateViewProjection(Width, Height);
-
         DrawShadowPasses();
-        //DrawShadowPass();
 
-        PostProcess.BeginScene();
-
-        Skybox?.Draw();
-
-        //SceneManager.ActiveScene?.DrawRaw();
-        DrawSceneAll();
-        PostProcess.RunAO(SsaoPass, SsaoBlurPass, AoApplyPass);
-        PostProcess.EndNormalOutput();
-        DrawTransparents();
-        PostProcess.Run();
+        RenderView(PostProcess, Camera, int.MaxValue);
 
         de_DrawPostScene?.Invoke();
         de_DrawAfterPostProcess?.Invoke();
+
+        RenderAdditionalViews();
+
+        /// Restore the primary camera matrices — gizmo picking and the scene view
+        /// expect them after additional views have swapped the camera
+        Camera = MainCamera;
+        if (Camera is not null) UpdateViewProjection(Width, Height);
 
         /// UI Stage
         de_DrawUI?.Invoke();
@@ -171,6 +188,39 @@ public class Renderer {
         //Log.log("Renderer", Stats.Frame, Windows.Window.Size, Stats.SceneSize);
         //Thread.Sleep(500);
     }
+
+    /// <summary>
+    /// Runs the full scene pipeline (sky, opaque, AO, transparents, post) into one post-process
+    /// stack for one camera. Draws at most <paramref name="itemLimit"/> entries of the render queue.
+    /// <paramref name="width"/>/<paramref name="height"/> override the target size (dynamic resolution
+    /// for secondary views); -1 keeps the primary view size.
+    /// </summary>
+    protected void RenderView (PostProcessStack stack, Camera camera, int itemLimit, int width = -1, int height = -1) {
+        Camera = camera;
+        viewPostProcess = stack;
+        viewItemLimit = itemLimit;
+        viewWidth = width > 0 ? width : Width;
+        viewHeight = height > 0 ? height : Height;
+        ViewVersion++;
+
+        stack.Resize(viewWidth, viewHeight);
+        UpdateViewProjection(viewWidth, viewHeight);
+        state.Reset();
+
+        stack.BeginScene();
+
+        Skybox?.Draw();
+
+        //SceneManager.ActiveScene?.DrawRaw();
+        DrawSceneAll();
+        stack.RunAO(SsaoPass, SsaoBlurPass, AoApplyPass);
+        stack.EndNormalOutput();
+        DrawTransparents();
+        stack.Run();
+    }
+
+    /// <summary>Extra views (editor game view) render after the primary one; overhead is zero otherwise.</summary>
+    protected virtual void RenderAdditionalViews () { }
     public void ClearFrame () {
         gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit | ClearBufferMask.StencilBufferBit);
     }
@@ -242,7 +292,7 @@ public class Renderer {
         //Log.log("depth", Renderer.GL.IsEnabled(EnableCap.DepthTest), Renderer.GL.GetBoolean(GetPName.DepthWritemask));
 
         frustum.Extract(m4x4_View*m4x4_Projection);
-        queue.Build(frustum, Camera!.CameraPos);
+        queue.Build(frustum, Camera!.CameraPos, limit: viewItemLimit);
 
         int count = queue.Count;
         int idx = 0;
@@ -266,9 +316,9 @@ public class Renderer {
         int count = queue.Count;
         if (transparentStart < 0 || count <= transparentStart) return;
 
-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, PostProcess.SceneFbo);
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, viewPostProcess.SceneFbo);
         gl.DrawBuffer(GLEnum.ColorAttachment0);
-        gl.Viewport(0, 0, (uint)Width, (uint)Height);
+        gl.Viewport(0, 0, (uint)viewWidth, (uint)viewHeight);
         gl.Enable(EnableCap.DepthTest);
         gl.DepthFunc(DepthFunction.Lequal);
         gl.DepthMask(false);
@@ -276,6 +326,9 @@ public class Renderer {
         gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
 
         state.Reset(); /// RunAO changed GL state behind the cache
+        /// The AO passes also overwrote texture unit 0 (skybox), so shaders drawn below must
+        /// re-upload their scene uniforms even if they already did during the opaque pass
+        ViewVersion++;
 
         int idx = transparentStart;
         while (idx < count) {
@@ -357,19 +410,27 @@ public class Renderer {
     public void BindMaterial (Material material) {
         Shader shader = state.Bind(material);
 
-        /// Kept outside the shader-changed check on purpose: the skybox binds Texture0,
-        /// and material.Apply() may rebind it, so this runs on every bind
-        switch (material.Pass) {
-            case RenderPass.Opaque:
-            case RenderPass.Transparent:
+        if (material.Pass == RenderPass.UI) {
+            /// One matrix upload, and UI shaders can be shared with world materials — always apply
+            shader.SetMatrix4x4(uProjection, m4x4_ProjectionUI);
+        } else if (shader.SceneUniformVersion != ViewVersion) {
+            /// Per-view uniforms (camera matrices, lights, shadow maps) are uploaded once per view
+            /// per shader. A materials grid can have a hundred materials sharing one shader —
+            /// re-uploading the whole scene uniform block per draw call used to dominate the frame.
+            shader.SceneUniformVersion = ViewVersion;
+
+            if (material.Pass is RenderPass.Opaque or RenderPass.Transparent) {
                 SetSceneUniformsUnlit(shader, Camera!.CameraPos);
                 if (Skybox is not null)
                     SetSceneUniformsSkybox(shader, Skybox.PrefilteredHandle, Skybox.MaxLod);
                 Lighting.SetSceneUniformsLit(shader);
-                break;
-            case RenderPass.UI:
-                shader.SetMatrix4x4(uProjection, m4x4_ProjectionUI);
-                break;
+            }
+
+            /// Shadow maps live on fixed texture units; bind them even when the shader is
+            /// unlit so a later lit draw in the same view still samples the right texture
+            Shadow.Bind(TextureUnit.Texture5);
+            PointShadows.Bind(TextureUnit.Texture6);
+            gl.ActiveTexture(TextureUnit.Texture0);
         }
 
         material.Apply();
@@ -418,7 +479,7 @@ public class Renderer {
             Shadow.SetSun(sun.gameObject.Transform.Forward, Camera!.CameraPos, 
                 Lighting.Light_Radius, Lighting.Light_Pad, Lighting.Light_Bias);
             lightFrustum.Extract(Shadow.LightSpace);
-            shadowQueue.Build(lightFrustum, Camera.CameraPos);
+            shadowQueue.Build(lightFrustum, Camera.CameraPos, depthOnly: true);
 
             Shadow.Begin();
             Shader shader = BindDepthMaterial(_mat_ShadowDepth, true);
@@ -440,7 +501,7 @@ public class Renderer {
             for (int face = 0; face < 6; face++) {
                 Matrix4x4 vp = PointShadowMap.FaceMatrix(l.Position, l.Range, face);
                 lightFrustum.Extract(vp);
-                shadowQueue.Build(lightFrustum, l.Position);
+                shadowQueue.Build(lightFrustum, l.Position, depthOnly: true);
 
                 PointShadows.BeginFace(slot, face);
                 Shader shader = BindDepthMaterial(_mat_PointShadowDepth, false); /// RH matrices flip winding, so no culling

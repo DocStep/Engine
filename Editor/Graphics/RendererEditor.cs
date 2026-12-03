@@ -16,11 +16,53 @@ namespace Editor.Graphics;
 /// UI
 
 public class RendererEditor : Renderer {
+    /// <summary>Second pipeline for the Game tab; nothing is rendered into it unless the tab is open.</summary>
+    public readonly PostProcessStack GamePostProcess;
+
     public RendererEditor () : base() {
         Engine.Engine.Instance.de_UpdateAlways += DrawMaterialsGrid;
         Engine.Engine.Instance.de_UpdateAlways += DrawMaterialGrid;
         de_PreRender += DrawComponentGizmos;
         de_DrawAfterPostProcess += Gizmos.Draw;
+
+        GamePostProcess = new PostProcessStack {
+            Tonemap = new PostProcessPass(_mat_Tonemap) {
+                OnApply = shader => {
+                    shader.SetFloat(uExposure, Camera!.Exposure);
+                    shader.SetInt(uTonemapMode, (int)Camera!.TonemapMode);
+                },
+            },
+        };
+        GamePostProcess.Effects.Add(new PostProcessPass(_mat_Fxaa) { Ldr = true, });
+    }
+
+    /// <summary>Final texture of the game-camera view.</summary>
+    public uint GameViewTexture => GamePostProcess.OutputTexture;
+
+    /// <summary>
+    /// Renders the scene from the game camera into the Game tab's stack. Uses sceneItemCount
+    /// as the queue limit so editor overlays (gizmos, wireframes) never leak into the game view.
+    /// </summary>
+    protected override void RenderAdditionalViews () {
+        if (!GameTab.WantsGameView) return;
+
+        Vector2 size = GameTab.RenderSize;
+        if (size.X < 1f || size.Y < 1f) return;
+
+        Camera? gameCamera = Engine.Graphics.Camera.Main;
+        if (gameCamera is null || ReferenceEquals(gameCamera, MainCamera)) return;
+
+        /// Dynamic resolution from GameTab, which fits the aspect of the game window
+        RenderView(GamePostProcess, gameCamera, sceneItemCount, (int)size.X, (int)size.Y);
+        GameTab.OnRendered(size);
+
+        /// Leave the editor's output FBO bound — text and other de_DrawUI draws land in the scene view
+        PostProcess.BindOutputForOverlay();
+    }
+
+    protected override void Dispose () {
+        base.Dispose();
+        GamePostProcess.Dispose();
     }
 
     void DrawComponentGizmos () => ComponentsGizmo.DrawAll(ComponentsManager.Instance.Components);
