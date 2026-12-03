@@ -52,7 +52,7 @@ public class ExplorerTab : IEditorTab {
         ApplyPendingReveal();
 
         Vector2 avail = ImGui.GetContentRegionAvail();
-        float maxTreeWidth = MathF.Max(80f, avail.X - 120f);
+        float maxTreeWidth = MathF.Max(150f, avail.X - 120f);
         _treeWidth = Math.Clamp(_treeWidth, 80f, maxTreeWidth);
 
         ImGui.BeginChild("##ExplorerTree", new Vector2(_treeWidth, avail.Y));
@@ -87,7 +87,15 @@ public class ExplorerTab : IEditorTab {
     }
 
     private void DrawFolderTree () {
-        DrawFolderNode(Dirs.AssetsPath, Path.GetFileName(Dirs.AssetsPath));
+        /// The asset root is the tree's implicit root — show the folders inside src directly
+        bool any = false;
+        foreach (string dir in Directory.GetDirectories(Dirs.AssetsPath)) {
+            string name = Path.GetFileName(dir);
+            if (IsHiddenDirectory(name)) continue;
+            DrawFolderNode(dir, name);
+            any = true;
+        }
+        if (!any) ImGui.TextDisabled("No folders");
 
         if (!string.Equals(Path.GetFullPath(Dirs.Scenes), Path.GetFullPath(Path.Combine(Dirs.AssetsPath, "Scenes")), StringComparison.OrdinalIgnoreCase))
             DrawFolderNode(Dirs.Scenes, "Project Scenes");
@@ -141,7 +149,7 @@ public class ExplorerTab : IEditorTab {
             return;
         }
 
-        ImGui.TextDisabled(GetDisplayPath(_selectedFolder));
+        DrawPathBar();
 
         foreach (string dir in Directory.GetDirectories(_selectedFolder)) {
             string name = Path.GetFileName(dir);
@@ -206,6 +214,43 @@ public class ExplorerTab : IEditorTab {
             DrawCreateContext(_selectedFolder);
             ImGui.EndPopup();
         }
+    }
+
+    /// <summary>Clickable path: each segment jumps to that folder. "/" is the asset root.</summary>
+    private void DrawPathBar () {
+        string display = GetDisplayPath(_selectedFolder);
+
+        /// Folders outside src (e.g. a separate scenes folder) have no tree path — don't invent segments
+        if (!display.StartsWith('/')) {
+            ImGui.TextDisabled(display);
+            return;
+        }
+
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0f, 0f, 0f, 0f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, EditorUIStyle.AccentColor * new Vector4(1f, 1f, 1f, 0.24f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, EditorUIStyle.AccentColor * new Vector4(1f, 1f, 1f, 0.40f));
+        ImGui.PushStyleColor(ImGuiCol.Text, EditorUIStyle.MutedTextColor);
+
+        if (ImGui.SmallButton("/##ExplorerCrumbRoot"))
+            SelectFolder(Dirs.AssetsPath);
+
+        string relative = display.TrimStart('/');
+        string path = Dirs.AssetsPath;
+        string[] parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++) {
+            path = Path.Combine(path, parts[i]);
+
+            ImGui.SameLine(0f, 4f);
+            ImGui.TextDisabled("/");
+            ImGui.SameLine(0f, 4f);
+
+            /// The current folder is already selected, so its segment is just a label
+            if (i == parts.Length - 1) ImGui.TextUnformatted(parts[i]);
+            else if (ImGui.SmallButton($"{parts[i]}##ExplorerCrumb{i}")) SelectFolder(path);
+        }
+
+        ImGui.PopStyleColor(4);
+        ImGui.Spacing();
     }
 
     private static void SelectFolder (string path) {

@@ -36,6 +36,8 @@ public class GameTab : IEditorTab {
     public void Draw () {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         bool visible = ImGui.Begin(Name);
+        /// Pop before any popup: style vars are global, and a zero-padding context menu is unreadable
+        ImGui.PopStyleVar();
 
         EditorUI.DrawTabContext(this);
 
@@ -46,7 +48,6 @@ public class GameTab : IEditorTab {
 
         if (!visible) {
             ImGui.End();
-            ImGui.PopStyleVar();
             return;
         }
 
@@ -56,7 +57,6 @@ public class GameTab : IEditorTab {
         if (camera is null || renderer is null) {
             ImGui.TextDisabled(camera is null ? "There is no camera in the scene." : "Game view is only available in the editor.");
             ImGui.End();
-            ImGui.PopStyleVar();
             return;
         }
 
@@ -86,7 +86,6 @@ public class GameTab : IEditorTab {
         }
 
         ImGui.End();
-        ImGui.PopStyleVar();
     }
 
     /// <summary>The game's aspect ratio: what the game camera renders to in a normal window.</summary>

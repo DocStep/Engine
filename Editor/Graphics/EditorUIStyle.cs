@@ -21,6 +21,11 @@ public static class EditorUIStyle {
     public static readonly Vector4 MutedTextColor = new Vector4(0.520f, 0.500f, 0.465f, 1);
     public static readonly Vector4 LineColor = new Vector4(0.190f, 0.185f, 0.175f, 1);
 
+    /// <summary>Toolbar buttons: the accent at a few brightnesses, so they read as one family.</summary>
+    public static readonly Vector4 ToolbarButtonColor = AccentColor * new Vector4(0.34f, 0.34f, 0.34f, 1f);
+    public static readonly Vector4 ToolbarButtonHovered = AccentColor * new Vector4(0.52f, 0.52f, 0.52f, 1f);
+    public static readonly Vector4 ToolbarButtonActive = AccentColor * new Vector4(0.70f, 0.70f, 0.70f, 1f);
+
 
     public static void SetAccentColor () {
         ImGui.StyleColorsDark();
@@ -105,7 +110,8 @@ public static class EditorUIStyle {
 
         /// Tabs — the active tab melts into the surface
         style.Colors[(int)ImGuiCol.Tab] = new Vector4(0.115f, 0.111f, 0.105f, 1);
-        style.Colors[(int)ImGuiCol.TabHovered] = new Vector4(0.150f, 0.145f, 0.138f, 1);
+        /// Hover must be clearly brighter than the surface behind it, or the whole header vanishes
+        style.Colors[(int)ImGuiCol.TabHovered] = new Vector4(0.300f, 0.262f, 0.238f, 1);
         style.Colors[(int)ImGuiCol.TabActive] = BackgroundColor;
         style.Colors[(int)ImGuiCol.TabUnfocused] = new Vector4(0.100f, 0.097f, 0.092f, 1);
         style.Colors[(int)ImGuiCol.TabUnfocusedActive] = new Vector4(0.135f, 0.130f, 0.124f, 1);

@@ -49,7 +49,7 @@ public static class Windows {
 
 
     private static void SetWindowIcon () {
-        string iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "src", "Textures", "icon.png");
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "src", "Textures", "icon.png");
         if (!File.Exists(iconPath)) {
             Log.log($"Window icon not found: {iconPath}", LogType.warning);
             return;

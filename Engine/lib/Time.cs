@@ -21,8 +21,10 @@ public static class Time {
     public static bool isPaused = false;
     public static double timeScale = 1d;
 
-    [Readonly] public static int FPS => 
-        (int)(0 < Windows.Window.FramesPerSecond ? Windows.Window.FramesPerSecond : (int)(1/unscaledDeltaTime));
+    /// Measured on the real frame time (smoothed), not the configured cap, so the
+    /// readout still tells the truth when Max FPS is set.
+    [Readonly] public static int FPS =>
+        0d < _smoothedDeltaTime ? (int)Math.Round(1d/_smoothedDeltaTime) : 0;
 
 
     /// --- Game time: stops/scales with isPaused / timeScale ---
@@ -73,6 +75,7 @@ public static class Time {
         get => _unscaledDeltaTime;
         internal set => _unscaledDeltaTime = value;
     }
+    [Hide] private static double _smoothedDeltaTime;
 
     
     [Separator, Readonly]
@@ -93,6 +96,11 @@ public static class Time {
 
     /// --- Called once per frame by the engine loop with the raw, unscaled delta ---
     internal static void Update (double rawDeltaTime) {
+        /// Exponential average: single-frame hitches would otherwise make the FPS readout jump
+        _smoothedDeltaTime = _smoothedDeltaTime <= 0d
+            ? rawDeltaTime
+            : _smoothedDeltaTime*0.9d + rawDeltaTime*0.1d;
+
         unscaledDeltaTime = rawDeltaTime;
         unscaledTime += rawDeltaTime;
 

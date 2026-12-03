@@ -246,7 +246,9 @@ public class Engine : IDisposable {
     }
 
 
+    /// <summary>Frame cap for the window; 0 (or less) means no cap.</summary>
     public static void SetFPSMax (double fpsMax) {
+        if (fpsMax < 0d) fpsMax = 0d;
         Windows.Window.FramesPerSecond = fpsMax;
     }
 

@@ -45,6 +45,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         //ComponentManager.Instance.de_RegisterType += RegisterType;
         RegisterTypes();
+
+        EditorPreferences.Load();
+        EditorPreferences.ApplyRendering();
+        ApplyPreferredFont();
     }
 
     public ImGuiController ImGUI = null!;
@@ -106,6 +110,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     public void Update () {
         if (_isClosing) return;
+
+        /// Font atlas rebuilds must happen between frames, never inside one
+        ApplyPendingFont();
 
         ImGUI.Update((float)Time.unscaledDeltaTime);
         HandleEditorShortcuts();
@@ -178,15 +185,24 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         //ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0f);
 
         ImGui.Begin("##Toolbar", flags);
+        PushToolbarButtonStyle();
 
+        if (ImGui.Button("File")) {
+            ImGui.OpenPopup("##FileMenu");
+        }
+        DrawFileMenu();
+
+        ImGui.SameLine();
         if (ImGui.Button("Tabs")) {
             ImGui.OpenPopup("##TabsContext");
         }
-
         EditorTabs.ContextDrawTab();
 
         ImGui.SameLine();
-        if (ImGui.Button("Save Scene")) SaveScene();
+        if (ImGui.Button("Tools")) {
+            ImGui.OpenPopup("##ToolMenu");
+        }
+        DrawToolMenu();
 
         bool isPlaying = Engine.Engine.Instance.EngineState == EngineStates.Ready;
         string playLabel = isPlaying ? "Pause" : "Play";
@@ -197,11 +213,41 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         if (ImGui.Button(playLabel))
             Engine.Engine.Instance.EngineState = isPlaying ? EngineStates.Paused : EngineStates.Ready;
 
+        PopToolbarButtonStyle();
+
         ImGui.SetCursorPosX(viewport.Size.X - ImGui.GetStyle().WindowPadding.X - 1f);
         ImGui.Dummy(new Vector2(1f, 1f));
 
         ImGui.End();
         ImGui.PopStyleVar(1);
+    }
+
+    /// <summary>Every toolbar button shares the accent, so the bar reads as one control strip.</summary>
+    private static void PushToolbarButtonStyle () {
+        ImGui.PushStyleColor(ImGuiCol.Button, EditorUIStyle.ToolbarButtonColor);
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, EditorUIStyle.ToolbarButtonHovered);
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, EditorUIStyle.ToolbarButtonActive);
+        ImGui.PushStyleColor(ImGuiCol.Text, EditorUIStyle.InkColor);
+    }
+    private static void PopToolbarButtonStyle () => ImGui.PopStyleColor(4);
+
+    private void DrawFileMenu () {
+        if (!ImGui.BeginPopup("##FileMenu")) return;
+
+        if (ImGui.MenuItem("Save Scene", "Ctrl+S")) SaveScene();
+        ImGui.Separator();
+        if (ImGui.MenuItem("Exit")) Windows.Window.Close();
+
+        ImGui.EndPopup();
+    }
+
+    private static void DrawToolMenu () {
+        if (!ImGui.BeginPopup("##ToolMenu")) return;
+
+        /// Intentionally empty for now — the menu exists so tools have a home later.
+        ImGui.MenuItem("No tools yet", null, false, false);
+
+        ImGui.EndPopup();
     }
 
     private bool OnClosingRequest () {
@@ -935,6 +981,69 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         io.ConfigFlags |= ImGuiConfigFlags.NavEnableKeyboard;
     }
 
+    private string? _pendingFont;
+    private bool _fontChangeRequested;
+
+    /// <summary>Queues a font change; it is applied between frames, never mid-frame.</summary>
+    public void RequestFont (string? fontName) {
+        _pendingFont = fontName;
+        _fontChangeRequested = true;
+    }
+
+    /// <summary>Applies the persisted font preference (null = built-in ImGui font).</summary>
+    private void ApplyPreferredFont () {
+        RequestFont(EditorPreferences.Font);
+        ApplyPendingFont();
+    }
+
+    private void ApplyPendingFont () {
+        if (!_fontChangeRequested) return;
+        _fontChangeRequested = false;
+
+        string? fontName = _pendingFont;
+        if (string.IsNullOrWhiteSpace(fontName)) {
+            ResetFont();
+            return;
+        }
+
+        string? path = ResolveFontPath(fontName);
+        if (path is null) {
+            Log.log($"Editor font '{fontName}' was not found; using the built-in font.", LogType.warning);
+            ResetFont();
+            return;
+        }
+
+        try {
+            SetFont(File.ReadAllBytes(path));
+        } catch (IOException ex) {
+            Log.log($"Could not load editor font '{fontName}': {ex.Message}", LogType.warning);
+            ResetFont();
+        }
+    }
+
+    private static string? ResolveFontPath (string fontName) {
+        string fileName = Path.HasExtension(fontName) ? fontName : fontName + ".ttf";
+        string[] folders = { Dirs.Fonts, Path.Combine(Dirs.AssetsPath, "fonts") };
+        foreach (string folder in folders) {
+            string path = Path.Combine(folder, fileName);
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+
+    /// <summary>Font files under src/Fonts, without the extension, sorted for a combo box.</summary>
+    public static IEnumerable<string> AvailableFonts () {
+        string folder = Directory.Exists(Dirs.Fonts) ? Dirs.Fonts : Path.Combine(Dirs.AssetsPath, "fonts");
+        if (!Directory.Exists(folder)) return Array.Empty<string>();
+
+        return Directory.GetFiles(folder, "*.ttf")
+            .Select(Path.GetFileNameWithoutExtension)
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name!)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
     /// <> <?>
     public /*unsafe*/ void SetFont (byte[] fontData) {
         ImGuiIOPtr io = ImGui.GetIO();
@@ -947,12 +1056,23 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// don't free fontPtr — ImGui takes ownership (FontDataOwnedByAtlas defaults true) and frees it internally
 
         io.Fonts.Build();
+        RecreateFontDeviceTexture();
+    }
 
-        /// re-upload the atlas texture to the GPU — this is backend-specific
-        var method = typeof(ImGuiController).GetMethod("RecreateFontDeviceTexture", BindingFlags.NonPublic | BindingFlags.Instance);
+    /// <summary>Restores the built-in ImGui font.</summary>
+    private void ResetFont () {
+        ImGuiIOPtr io = ImGui.GetIO();
+        io.Fonts.Clear();
+        io.Fonts.AddFontDefault();
+        io.Fonts.Build();
+        RecreateFontDeviceTexture();
+    }
+
+    /// <summary>Re-uploads the atlas to the GPU — backend-specific, so resolve it by reflection.</summary>
+    private void RecreateFontDeviceTexture () {
+        var method = typeof(ImGuiController).GetMethod("RecreateFontDeviceTexture",
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         method?.Invoke(ImGUI, null);
-        //ImGUI?.Dispose();
-        //ImGUI = new ImGuiController(Renderer.GL, Engine.Window, Engine.Input);
     }
 
 
