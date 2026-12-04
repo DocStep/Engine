@@ -51,14 +51,17 @@ public class ScenesTab : IEditorTab {
             if (!ImGui.Button(entry.Name))
                 continue;
 
-            try {
-                entry.Build();
-                Log.log($"Opened scene '{entry.Name}'");
-            } catch (Exception exception) {
-                /// A scene builder runs game code inside the ImGui frame; report the
-                /// failure instead of taking the editor down with it.
-                Log.log($"Failed to open scene '{entry.Name}': {exception.Message}", LogType.error);
-            }
+            /// Replacing the active scene destroys it, so a dirty scene must prompt first.
+            EditorUI.RequestSceneChange(() => {
+                try {
+                    entry.Build();
+                    Log.log($"Opened scene '{entry.Name}'");
+                } catch (Exception exception) {
+                    /// A scene builder runs game code inside the ImGui frame; report the
+                    /// failure instead of taking the editor down with it.
+                    Log.log($"Failed to open scene '{entry.Name}': {exception.Message}", LogType.error);
+                }
+            });
         }
     }
 
@@ -78,14 +81,16 @@ public class ScenesTab : IEditorTab {
             if (!ImGui.Selectable(label))
                 continue;
 
-            try {
-                if (Engine.Scene.Load(path) is null)
-                    Log.log($"Could not open scene: {path}", LogType.error);
-                else
-                    EditorStartupScene.Remember(path);
-            } catch (Exception exception) {
-                Log.log($"Failed to open scene '{path}': {exception.Message}", LogType.error);
-            }
+            EditorUI.RequestSceneChange(() => {
+                try {
+                    if (Engine.Scene.Load(path) is null)
+                        Log.log($"Could not open scene: {path}", LogType.error);
+                    else
+                        EditorStartupScene.Remember(path);
+                } catch (Exception exception) {
+                    Log.log($"Failed to open scene '{path}': {exception.Message}", LogType.error);
+                }
+            });
         }
     }
 

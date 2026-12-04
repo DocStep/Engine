@@ -17,6 +17,21 @@ public class GizmoSelected : IDisposable {
     Shader shader = null!;
 
     public GameObject? go_selected = null;
+
+    /// <summary>
+    /// All selected objects, primary included. Gizmo drags apply to every entry;
+    /// the primary object (<see cref="go_selected"/>) anchors the gizmo and the outline.
+    /// </summary>
+    public readonly List<GameObject> selection = new();
+
+    private struct DragStart {
+        public Transform transform;
+        public Vector3 position;
+        public Quaternion rotation;
+        public Vector3 scale;
+    }
+
+    private readonly List<DragStart> dragStarts = new();
     //public MeshComponent? selectedMeshComp { get; private set; } = null;
     private Mesh? mesh_outlined = null;
     private Mesh? mesh_selectedLast = null;
@@ -76,8 +91,18 @@ public class GizmoSelected : IDisposable {
 
 
     public void Draw () {
+        /// A scene change destroys the selected object before the deferred reset runs;
+        /// never draw or drag a gizmo for a destroyed object.
+        if (go_selected is { Destroyed: true }) UpdateSelected(null);
+        for (int i = selection.Count - 1; i >= 0; i--)
+            if (selection[i] is null or { Destroyed: true }) selection.RemoveAt(i);
+
         if (Renderer.Instance.Camera is null) return;
         if (go_selected is null) return;
+
+        /// Snapshot every selected transform before the gizmo handlers run, so a drag can
+        /// move/rotate/scale the whole selection and undo can restore it in one step.
+        if (Inputs.Actions[Inputs.LMB].pressedDown) CaptureDragStarts();
 
         shader = AssetsEngine._sh_Unlit;
         Transform tr_obj = go_selected.Transform;
@@ -234,20 +259,26 @@ public class GizmoSelected : IDisposable {
                                 break;
                         }
                         if (pos is not null) {
-                            go_selected.Transform.Stop();
                             Vector3 newPosition = pos.Value + selectedDragMargin;
                             if (IsControlHeld()) newPosition = Snap(newPosition, 0.5f);
-                            go_selected.Transform.Position = newPosition;
-                            go_selected.Transform.Rotation = selectedDragRot;
+                            /// Apply the same delta to every selected object.
+                            Vector3 delta = newPosition - selectedDragPos;
+                            for (int i = 0; i < dragStarts.Count; i++) {
+                                DragStart start = dragStarts[i];
+                                start.transform.Stop();
+                                start.transform.Position = start.position + delta;
+                                start.transform.Rotation = start.rotation;
+                            }
                         }
                     }
                 } else if (Inputs.Actions[Inputs.LMB].pressedUp) {
-                    /// Release
+                    /// Release — one undo step for the whole drag
                     selectedPositionMode = SelectedPositionGizmoMode.None;
                     if (isMouseBlocked) {
                         isMouseBlocked = false;
                         CameraEditor.Instance?.UnblockMouse(this);
                     }
+                    RecordTransformUndo("pos");
                 }
 
                 break;
@@ -443,6 +474,8 @@ public class GizmoSelected : IDisposable {
             selectedRotationMode = SelectedRotationGizmoMode.None;
             isMouseBlocked = false;
             CameraEditor.Instance?.UnblockMouse(this);
+            /// One undo step for the whole drag.
+            RecordTransformUndo("rot");
             return;
         }
         if (!rayTrue) return;
@@ -463,7 +496,15 @@ public class GizmoSelected : IDisposable {
             ? MathF.Round(rotationDragAngle/Mathf.Deg2Rad/15f)*15f*Mathf.Deg2Rad
             : rotationDragAngle;
         Quaternion delta = Quaternion.CreateFromAxisAngle(rotationDragAxis, appliedAngle);
-        transform.Rotation = Quaternion.Normalize(delta*rotationDragStart);
+        if (dragStarts.Count == 0) {
+            transform.Rotation = Quaternion.Normalize(delta*rotationDragStart);
+            return;
+        }
+        /// Rotate the whole selection by the same delta, each around its own pivot.
+        for (int i = 0; i < dragStarts.Count; i++) {
+            DragStart start = dragStarts[i];
+            start.transform.Rotation = Quaternion.Normalize(delta*start.rotation);
+        }
     }
 
     private void UpdateGizmoScale (bool rayTrue, Ray ray, Transform transform, Vector3 position, float distance, bool suppressClick) {
@@ -497,6 +538,8 @@ public class GizmoSelected : IDisposable {
             selectedScaleMode = SelectedScaleGizmoMode.None;
             isMouseBlocked = false;
             CameraEditor.Instance?.UnblockMouse(this);
+            /// One undo step for the whole drag.
+            RecordTransformUndo("scale");
             return;
         }
         if (!rayTrue) return;
@@ -508,7 +551,21 @@ public class GizmoSelected : IDisposable {
         float value = GetComponent(scale, scaleDragComponent) + currentPosition - scaleDragStartPosition;
         if (IsControlHeld()) value = MathF.Round(value/0.1f)*0.1f;
         if (MathF.Abs(value) < 0.001f) value = MathF.CopySign(0.001f, value == 0f ? 1f : value);
-        transform.LocalScale = SetComponent(scale, scaleDragComponent, value);
+        if (dragStarts.Count == 0) {
+            transform.LocalScale = SetComponent(scale, scaleDragComponent, value);
+            return;
+        }
+        /// Scale the whole selection by the same factor.
+        float startComponent = GetComponent(scaleDragStart, scaleDragComponent);
+        bool hasStart = MathF.Abs(startComponent) >= 1e-5f;
+        float factor = hasStart ? value/startComponent : 1f;
+        for (int i = 0; i < dragStarts.Count; i++) {
+            DragStart start = dragStarts[i];
+            float component = hasStart
+                ? GetComponent(start.scale, scaleDragComponent)*factor
+                : value;
+            start.transform.LocalScale = SetComponent(start.scale, scaleDragComponent, component);
+        }
     }
 
     private void DrawGizmoRotation (Vector3 position, float distance) {
@@ -752,16 +809,110 @@ public class GizmoSelected : IDisposable {
         selectedGizmoMode = mode;
     }
 
+    private void CaptureDragStarts () {
+        dragStarts.Clear();
+        if (go_selected is null) return;
+
+        if (selection.Count == 0) selection.Add(go_selected);
+        foreach (GameObject go in selection) {
+            if (go is null or { Destroyed: true }) continue;
+            Transform tr = go.Transform;
+            dragStarts.Add(new DragStart {
+                transform = tr,
+                position = tr.Position,
+                rotation = tr.Rotation,
+                scale = tr.LocalScale,
+            });
+        }
+    }
+
+    /// <summary>Records one undo command for the whole gizmo drag (all selected transforms).</summary>
+    private void RecordTransformUndo (string kind) {
+        if (dragStarts.Count == 0) return;
+
+        List<DragStart> starts = new(dragStarts.Count);
+        List<DragStart> ends = new(dragStarts.Count);
+        bool changed = false;
+        foreach (DragStart start in dragStarts) {
+            DragStart end = new() {
+                transform = start.transform,
+                position = start.transform.Position,
+                rotation = start.transform.Rotation,
+                scale = start.transform.LocalScale,
+            };
+            starts.Add(start);
+            ends.Add(end);
+            if (start.position != end.position || start.rotation != end.rotation || start.scale != end.scale)
+                changed = true;
+        }
+        if (!changed) return;
+
+        EditorHistory.Record($"gizmo:{go_selected?.Id ?? 0}:{kind}",
+            () => ApplyTransformStates(starts),
+            () => ApplyTransformStates(ends));
+    }
+
+    private static void ApplyTransformStates (List<DragStart> states) {
+        foreach (DragStart state in states) {
+            if (state.transform.gameObject is { Destroyed: true }) continue;
+            state.transform.Position = state.position;
+            state.transform.Rotation = state.rotation;
+            state.transform.LocalScale = state.scale;
+        }
+        SceneManager.ActiveScene?.MarkDirty();
+    }
+
+    /// <summary>Replaces the selection with <paramref name="go"/> (null clears it).</summary>
     public void UpdateSelected (GameObject? go, bool fromSceneClick = false) {
         skipSelectionClick = fromSceneClick && Inputs.Actions[Inputs.LMB].pressedDown;
-        go_selected = go;
-        if (go is null) return;
+        selection.Clear();
+        if (go is not null) {
+            MeshComponent? meshComp = go.GetComponent<MeshComponent>();
+            if (meshComp is not null) go = meshComp.gameObject;
+            selection.Add(go);
+        }
+        ApplyPrimary(go);
+    }
 
+    /// <summary>Ctrl-click selection: adds or removes <paramref name="go"/>.</summary>
+    public void ToggleSelected (GameObject go) {
         MeshComponent? meshComp = go.GetComponent<MeshComponent>();
+        if (meshComp is not null) go = meshComp.gameObject;
 
-        if (meshComp is not null) go_selected = meshComp.gameObject;
+        for (int i = 0; i < selection.Count; i++) {
+            if (selection[i] != go) continue;
 
-        Mesh? mesh = meshComp?.Mesh;
+            selection.RemoveAt(i);
+            if (go_selected != go) return;
+            ApplyPrimary(selection.Count > 0 ? selection[^1] : null);
+            return;
+        }
+
+        if (selection.Count == 0) {
+            selection.Add(go);
+            ApplyPrimary(go);
+            return;
+        }
+        selection.Add(go);
+        ApplyPrimary(go);
+    }
+
+    public bool IsSelected (GameObject go) {
+        for (int i = 0; i < selection.Count; i++)
+            if (selection[i] == go) return true;
+        return false;
+    }
+
+    /// <summary>Sets the gizmo anchor object and rebuilds its outline mesh.</summary>
+    private void ApplyPrimary (GameObject? go) {
+        go_selected = go;
+        if (go is null) {
+            mesh_selectedLast = null;
+            RebuildOutlineMesh(null);
+            return;
+        }
+
+        Mesh? mesh = go.GetComponent<MeshComponent>()?.Mesh;
         if (mesh == mesh_selectedLast) return; // already built, nothing changed
 
         mesh_selectedLast = mesh;

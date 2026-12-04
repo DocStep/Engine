@@ -68,11 +68,18 @@ public static class Prefab {
     }
 
     /// Mirror of SaveObjects — returns every root GameObject, in file order.
-    public static List<GameObject> LoadObjects (string path) {
+    public static List<GameObject> LoadObjects (string path) => LoadObjects(path, registerInScene: true);
+
+    /// <summary>
+    /// Loads a prefab without touching the active scene when <paramref name="registerInScene"/>
+    /// is false: the objects are instantiated and fully deserialized, but neither added to a
+    /// scene nor registered with the component manager. Used by the editor prefab preview.
+    /// </summary>
+    public static List<GameObject> LoadObjects (string path, bool registerInScene) {
         if (!Path.HasExtension(path) && File.Exists(path + ".json")) path += ".json";
         JObject json = JObject.Parse(File.ReadAllText(path));
         PrefabContext ctx = new PrefabContext();
-        ReadObjects((JArray)json["Objects"]!, ctx);
+        ReadObjects((JArray)json["Objects"]!, ctx, registerInScene);
         return json["Roots"]!.Select(r => (GameObject)ctx.ReadObjects[r.Value<int>()]).ToList();
     }
 
@@ -177,7 +184,7 @@ public static class Prefab {
     /// only once the whole hierarchy (Transform.Parent) and all fields are fully resolved —
     /// so nothing with a lifecycle callback (e.g. ChunksGrid generating its cells) ever runs
     /// against default/unparented state.
-    private static void ReadObjects (JArray objects, PrefabContext ctx) {
+    private static void ReadObjects (JArray objects, PrefabContext ctx, bool registerInScene = true) {
         Dictionary<int, JObject> byId = objects.Cast<JObject>().ToDictionary(o => o["$id"]!.Value<int>());
 
         foreach (JObject entry in objects.Cast<JObject>()) {
@@ -233,7 +240,10 @@ public static class Prefab {
         }
 
         /// Pass 3: hierarchy and fields are fully resolved now — safe to register with the
-        /// scene and bring components live.
+        /// scene and bring components live. Previews skip this so their objects never join
+        /// the active scene or the update loops.
+        if (!registerInScene) return;
+
         foreach (JObject entry in objects.Cast<JObject>()) {
             if (entry["Type"]!.Value<string>() != "GameObject") continue;
             GameObject go = (GameObject)ctx.ReadObjects[entry["$id"]!.Value<int>()];

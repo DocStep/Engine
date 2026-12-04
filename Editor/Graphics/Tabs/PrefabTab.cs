@@ -12,9 +12,22 @@ namespace Editor.Graphics;
 /// </summary>
 public class PrefabTab : IEditorTab {
 
+    private static PrefabTab? _instance;
+    private static bool _wantsRender;
+
+    /// <summary>Pixel size the solo prefab view should render at; consumed by RendererEditor next frame.</summary>
+    public static Vector2 PreviewRenderSize { get; private set; }
+
+    public PrefabTab () {
+        _instance = this;
+    }
+
     public string Name { get; set; } = "Prefab";
     /// <summary>Hidden until a prefab is opened from the Explorer (or toggled in the Tabs menu).</summary>
     public bool isActive { get; set; }
+
+    /// <summary>True while the tab is visible, so RendererEditor renders the solo prefab view.</summary>
+    public static bool WantsPreview => _instance is not null && _instance.isActive && _wantsRender && _path is not null;
 
     private static string? _path;
     private static bool _reloadRequested;
@@ -31,17 +44,24 @@ public class PrefabTab : IEditorTab {
 
     public static string? CurrentPath => _path;
 
-    /// <summary>Opens a prefab or scene file in the viewer.</summary>
+    /// <summary>Opens a prefab or scene file in the viewer, with a solo 3D preview.</summary>
     public static void OpenPreview (string path) {
         _path = Path.GetFullPath(path);
         _reloadRequested = true;
+        PrefabPreview.Load(_path);
         EditorTabs.Open("Prefab");
     }
 
     public void Draw () {
-        ImGui.Begin(Name);
+        bool visible = ImGui.Begin(Name);
 
         EditorUI.DrawTabContext(this);
+
+        _wantsRender = visible;
+        if (!visible) {
+            ImGui.End();
+            return;
+        }
 
         if (_path is null) {
             ImGui.TextDisabled("No prefab open — double-click a prefab in the Explorer.");
@@ -53,8 +73,13 @@ public class PrefabTab : IEditorTab {
 
         ImGui.TextUnformatted(Path.GetFileName(_path));
         ImGui.SameLine();
-        if (ImGui.SmallButton("Reload")) _reloadRequested = true;
+        if (ImGui.SmallButton("Reload")) {
+            _reloadRequested = true;
+            PrefabPreview.Load(_path);
+        }
         ImGui.TextDisabled(ExplorerTab.GetDisplayPath(_path));
+
+        DrawSoloView();
 
         if (_error is not null) {
             ImGui.TextWrapped(_error);
@@ -69,6 +94,42 @@ public class PrefabTab : IEditorTab {
         ImGui.EndChild();
 
         ImGui.End();
+    }
+
+    /// <summary>The solo viewport: the prefab rendered alone with its own orbit camera.</summary>
+    private void DrawSoloView () {
+        Vector2 avail = ImGui.GetContentRegionAvail();
+        if (avail.X < 16f || avail.Y < 16f) return;
+
+        /// Half the panel, capped, so the JSON tree below keeps room. Rendered next frame.
+        int width = (int)MathF.Max(16f, MathF.Floor(avail.X));
+        int height = (int)MathF.Max(16f, MathF.Floor(MathF.Min(avail.Y*0.5f, 420f)));
+        PreviewRenderSize = new Vector2(width, height);
+
+        Vector2 imageSize = new(width, height);
+        bool hasTexture = PrefabPreview.Texture != 0 && PrefabPreview.LastSize.X >= 1f;
+        if (hasTexture) {
+            imageSize = PrefabPreview.LastSize;
+            ImGui.Image((IntPtr)PrefabPreview.Texture, imageSize, new Vector2(0, 1), new Vector2(1, 0));
+
+            if (ImGui.IsItemHovered()) {
+                Vector2 drag = ImGui.GetIO().MouseDelta;
+                if (ImGui.IsMouseDown(ImGuiMouseButton.Left) || ImGui.IsMouseDown(ImGuiMouseButton.Right)
+                    || ImGui.IsMouseDown(ImGuiMouseButton.Middle))
+                    PrefabPreview.Rotate(drag.X, drag.Y);
+
+                float wheel = ImGui.GetIO().MouseWheel;
+                if (wheel != 0f) PrefabPreview.Zoom(wheel);
+            }
+        } else {
+            Vector2 topLeft = ImGui.GetCursorScreenPos();
+            ImGui.GetWindowDrawList().AddRectFilled(topLeft, topLeft + imageSize,
+                ImGui.GetColorU32(new Vector4(0.06f, 0.06f, 0.07f, 1f)));
+            ImGui.Dummy(imageSize);
+        }
+
+        ImGui.TextDisabled("Drag to orbit · Wheel to zoom");
+        ImGui.Separator();
     }
 
     private static void EnsureLoaded () {

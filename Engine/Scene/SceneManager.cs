@@ -23,6 +23,13 @@ public class SceneManager : Singleton<SceneManager> {
 
     public const string error_NoActiveScene = "No active scene found.";
 
+    /// <summary>
+    /// Raised after the active scene was replaced (load, code-built scene, unload).
+    /// Editor state that points into the old scene (selection, gizmos) resets here;
+    /// teardown of the old objects has already finished when this fires.
+    /// </summary>
+    public static Action? de_SceneChanged;
+
 
     protected override void Init () {
         Engine.Instance.de_Update += Update;
@@ -56,6 +63,7 @@ public class SceneManager : Singleton<SceneManager> {
             }
         }
         Scenes.Clear();
+        de_SceneChanged?.Invoke();
     }
 
 }

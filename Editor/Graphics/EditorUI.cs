@@ -2,6 +2,7 @@
 using System.Numerics;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Marshal = System.Runtime.InteropServices.Marshal;
 using Silk.NET.OpenGL;
@@ -268,6 +269,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         DrawToolbar();
         DrawCloseConfirmation();
+        DrawSceneChangeConfirmation();
         DrawSaveError();
         ScriptCreator.Draw();
 
@@ -318,6 +320,20 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         ImGui.Begin("##Toolbar", flags);
         PushToolbarButtonStyle();
+
+        /// Undo / redo lead the bar, Unity-style.
+        ImGui.BeginDisabled(!EditorHistory.CanUndo);
+        if (ImGui.Button("<##Undo"))
+            EditorHistory.Undo();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Undo (Ctrl+Z)");
+        ImGui.SameLine(0f, 2f);
+        ImGui.BeginDisabled(!EditorHistory.CanRedo);
+        if (ImGui.Button(">##Redo"))
+            EditorHistory.Redo();
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Redo (Ctrl+Y)");
+        ImGui.SameLine();
 
         if (ImGui.Button("File")) {
             OpenToolbarPopup("##FileMenu");
@@ -552,6 +568,74 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
         ImGui.EndPopup();
     }
+    /// <summary>Scene switch waiting for the unsaved-changes prompt.</summary>
+    private static Action? _pendingSceneChange;
+    private static bool _sceneChangeRequested;
+
+    /// <summary>
+    /// Runs a scene-replacing action (open a scene file, build a code scene) but asks first
+    /// when the active scene has unsaved edits — opening a scene destroys the current one,
+    /// so the changes would otherwise be lost without a word.
+    /// </summary>
+    public static void RequestSceneChange (Action change) {
+        if (change is null) return;
+
+        if (SceneManager.ActiveScene?.IsDirty != true) {
+            change();
+            return;
+        }
+
+        _pendingSceneChange = change;
+        _sceneChangeRequested = true;
+    }
+
+    private static void RunPendingSceneChange () {
+        Action? change = _pendingSceneChange;
+        _pendingSceneChange = null;
+        change?.Invoke();
+    }
+
+    private void DrawSceneChangeConfirmation () {
+        if (_sceneChangeRequested) {
+            if (Inputs.Actions[Inputs.NavBack].pressed) {
+                _pendingSceneChange = null;
+                _sceneChangeRequested = false;
+                return;
+            }
+            ImGui.OpenPopup("Unsaved Scene Changes##SceneSwitch");
+            _sceneChangeRequested = false;
+        }
+        if (!ImGui.BeginPopupModal("Unsaved Scene Changes##SceneSwitch", ImGuiWindowFlags.AlwaysAutoResize)) return;
+
+        ImGui.TextWrapped("The scene has unsaved changes. Save before switching?");
+        if (_saveError is not null) ImGui.TextWrapped(_saveError);
+
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.48f, 0.18f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.16f, 0.62f, 0.24f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.08f, 0.36f, 0.12f, 1f));
+        if (ImGui.Button("Save and Switch")) {
+            if (SaveScene()) {
+                ImGui.CloseCurrentPopup();
+                RunPendingSceneChange();
+            }
+        }
+        ImGui.PopStyleColor(3);
+        ImGui.SameLine();
+        if (ImGui.Button("Switch Without Saving")) {
+            _saveError = null;
+            ImGui.CloseCurrentPopup();
+            RunPendingSceneChange();
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel")) {
+            _saveError = null;
+            _pendingSceneChange = null;
+            ImGui.CloseCurrentPopup();
+        }
+
+        ImGui.EndPopup();
+    }
+
     private bool SaveScene () {
         try {
             SceneManager.Instance.ActiveSceneSave();
@@ -774,6 +858,23 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             /// Static members (the editor palette drawn through DrawObject(Type)) belong to
             /// the editor, not the scene — editing them must not mark the scene unsaved.
             if (target is not null) SceneManager.ActiveScene?.MarkDirty();
+
+            /// Record the field edit for undo. The old value is the boxed snapshot read at
+            /// the start of this frame; the new one is what the widget produced.
+            if (target is not null && member is not null) {
+                object? previous = value;
+                object? next = drawn;
+                void ApplyValue (object? applied) {
+                    switch (member) {
+                        case FieldInfo appliedField: appliedField.SetValue(target, applied); break;
+                        case PropertyInfo appliedProperty when appliedProperty.CanWrite: appliedProperty.SetValue(target, applied); break;
+                    }
+                    if (target is ColliderComponent appliedCollider) appliedCollider.Refresh();
+                    SceneManager.ActiveScene?.MarkDirty();
+                }
+                EditorHistory.Record($"{RuntimeHelpers.GetHashCode(target)}:{member.Name}",
+                    () => ApplyValue(previous), () => ApplyValue(next));
+            }
         }
     }
 
@@ -809,10 +910,14 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.TextUnformatted(label);
         ImGui.SameLine();
         ImGui.SetNextItemWidth(-1);
-        string display = value is null ? "None" : $"{value.Name} ({value.Path})";
+        /// The asset path is serialization identity, not something worth reading in every
+        /// slot — show just the name, with the path in the hover tooltip, and clicking the
+        /// slot selects the backing file in the Explorer.
+        string display = value is null ? "None" : value.Name;
         ImGui.Button($"{display}##AssetSlot_{label}", new Vector2(-1, 0));
+        if (value?.Path is { Length: > 0 } hoverPath && ImGui.IsItemHovered())
+            ImGui.SetTooltip(hoverPath);
 
-        /// clicking a reference selects the backing file in the Explorer
         if (ImGui.IsItemClicked() && value?.Path is { Length: > 0 } assetPath)
             ExplorerTab.RevealAsset(assetPath);
 
@@ -1200,7 +1305,12 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
         if (controlDown || io.WantTextInput || ImGui.IsAnyItemActive()) return;
 
-        if (WindowInput.GetKeyDown(Keys.Alpha1))
+        /// Only reached without a focused widget, so typing keeps ImGui's own text undo.
+        if (WindowInput.GetKeyDown(Keys.Z))
+            EditorHistory.Undo();
+        else if (WindowInput.GetKeyDown(Keys.Y))
+            EditorHistory.Redo();
+        else if (WindowInput.GetKeyDown(Keys.Alpha1))
             Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Position);
         else if (WindowInput.GetKeyDown(Keys.Alpha2))
             Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Rotation);

@@ -172,7 +172,14 @@ public class ExplorerTab : IEditorTab {
     private void DrawFileLeaf (string file) {
         string name = Path.GetFileName(file);
         bool selected = string.Equals(_selectedFile, file, StringComparison.OrdinalIgnoreCase);
-        if (ImGui.Selectable(name, selected)) OnFileSelected(file);
+
+        /// A leaf tree node reserves the arrow column, so file names line up with the
+        /// sibling folder names. A plain Selectable sat one arrow-width to their left.
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen
+            | ImGuiTreeNodeFlags.SpanAvailWidth;
+        if (selected) flags |= ImGuiTreeNodeFlags.Selected;
+        ImGui.TreeNodeEx(name, flags);
+        if (ImGui.IsItemClicked()) OnFileSelected(file);
 
         if (ImGui.BeginDragDropSource()) {
             EditorUI.SetAssetDragPayload(file);
@@ -780,18 +787,23 @@ public class ExplorerTab : IEditorTab {
 
     static void OpenScene (string path) {
         string fullPath = Path.GetFullPath(path);
-        try {
-            /// Scene.Load already logs why a scene could not be read; returning null also
-            /// covers a missing file.
-            if (Engine.Scene.Load(fullPath) is null)
-                Log.log($"Could not open scene: {fullPath}", LogType.error);
-            else
-                EditorStartupScene.Remember(fullPath);
-        } catch (Exception exception) {
-            // A malformed component or missing asset should be reported in the
-            // editor instead of terminating the UI thread during a menu click.
-            Log.log($"Failed to open scene '{fullPath}': {exception.Message}", LogType.error);
-        }
+
+        /// Opening a scene destroys the current one; route through the shared prompt
+        /// so unsaved edits are not silently lost.
+        EditorUI.RequestSceneChange(() => {
+            try {
+                /// Scene.Load already logs why a scene could not be read; returning null also
+                /// covers a missing file.
+                if (Engine.Scene.Load(fullPath) is null)
+                    Log.log($"Could not open scene: {fullPath}", LogType.error);
+                else
+                    EditorStartupScene.Remember(fullPath);
+            } catch (Exception exception) {
+                // A malformed component or missing asset should be reported in the
+                // editor instead of terminating the UI thread during a menu click.
+                Log.log($"Failed to open scene '{fullPath}': {exception.Message}", LogType.error);
+            }
+        });
     }
 
     void OnFileSelected (string path) {

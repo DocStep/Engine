@@ -112,14 +112,13 @@ public class HierarchyTab : IEditorTab {
     private void DrawHierarchyNode (GameObject go) {
         ImGui.PushID(go.GetHashCode());
 
-        /// Every row keeps its unfold triangle, like Unity; a childless object just opens
-        /// to nothing. Leaf rows without the arrow made the list look ragged.
+        /// Only objects with children get an unfold triangle; a leaf without one used to
+        /// show a dead arrow that opened to nothing.
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
         if (go.Transform.Children.Count == 0)
-            flags |= ImGuiTreeNodeFlags.NoTreePushOnOpen;
+            flags |= ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen;
 
-        GameObject? go_selected = Gizmos._gizmo_Selected.go_selected;
-        if (go_selected == go) flags |= ImGuiTreeNodeFlags.Selected;
+        if (Gizmos._gizmo_Selected.IsSelected(go)) flags |= ImGuiTreeNodeFlags.Selected;
         if (_expandOnNextFrame == go) {
             ImGui.SetNextItemOpen(true);
             _expandOnNextFrame = null;
@@ -131,7 +130,8 @@ public class HierarchyTab : IEditorTab {
         bool hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
 
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) {
-            Gizmos._gizmo_Selected.UpdateSelected(go);
+            if (ImGui.GetIO().KeyCtrl) Gizmos._gizmo_Selected.ToggleSelected(go);
+            else Gizmos._gizmo_Selected.UpdateSelected(go);
         }
         if (ImGui.BeginDragDropSource()) {
             EditorUI.SetGameObjectDragPayload(go);

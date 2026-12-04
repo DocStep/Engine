@@ -19,29 +19,46 @@ public class InspectorTab : IEditorTab {
 
         EditorUI.DrawTabContext(this);
 
-        GameObject? selectedGO = Gizmos._gizmo_Selected.go_selected;
-        if (selectedGO is not null) {
-            bool temp_b = selectedGO.Enabled;
-            if (ImGui.Checkbox("##" + nameof(selectedGO.Enabled), ref temp_b)) selectedGO.Enabled = temp_b;
-            ImGui.SameLine();
-            string name = selectedGO.Name;
-            ImGui.InputText(nameof(selectedGO.Name), ref name, 256);
-            selectedGO.Name = name;
-            ImGui.Separator();
+        /// Multi-selection: draw every selected object, so all of them can be inspected
+        /// and edited in place. The primary object is shown first.
+        List<GameObject> selection = new();
+        if (Gizmos._gizmo_Selected.go_selected is GameObject primary) selection.Add(primary);
+        foreach (GameObject go in Gizmos._gizmo_Selected.selection)
+            if (!selection.Contains(go)) selection.Add(go);
 
-            EditorUI.DrawComponent(selectedGO.Transform); /// Transform's menu item is disabled
-
-            /// removal is deferred until after the loop so the list isn't modified mid-iteration
-            Component? toRemove = null;
-            for (int c = 0; c < selectedGO.Components.Count; c++) {
-                if (EditorUI.DrawComponent(selectedGO.Components[c])) toRemove = selectedGO.Components[c];
+        for (int i = 0; i < selection.Count; i++) {
+            if (selection[i] is null or { Destroyed: true }) continue;
+            if (1 < selection.Count) {
+                ImGui.PushStyleColor(ImGuiCol.Text, EditorUIStyle.AccentColor);
+                ImGui.TextUnformatted(selection[i].Name);
+                ImGui.PopStyleColor();
             }
-            if (toRemove is not null) selectedGO.RemoveComponent(toRemove); /// adjust to your API
-
-            DrawAddComponentButton(selectedGO);
+            DrawGameObject(selection[i]);
+            if (i < selection.Count - 1) ImGui.Separator();
         }
 
         ImGui.End();
+    }
+
+    private static void DrawGameObject (GameObject selectedGO) {
+        bool temp_b = selectedGO.Enabled;
+        if (ImGui.Checkbox("##" + nameof(selectedGO.Enabled), ref temp_b)) selectedGO.Enabled = temp_b;
+        ImGui.SameLine();
+        string name = selectedGO.Name;
+        ImGui.InputText(nameof(selectedGO.Name), ref name, 256);
+        selectedGO.Name = name;
+        ImGui.Separator();
+
+        EditorUI.DrawComponent(selectedGO.Transform); /// Transform's menu item is disabled
+
+        /// removal is deferred until after the loop so the list isn't modified mid-iteration
+        Component? toRemove = null;
+        for (int c = 0; c < selectedGO.Components.Count; c++) {
+            if (EditorUI.DrawComponent(selectedGO.Components[c])) toRemove = selectedGO.Components[c];
+        }
+        if (toRemove is not null) selectedGO.RemoveComponent(toRemove); /// adjust to your API
+
+        DrawAddComponentButton(selectedGO);
     }
 
     public static void DrawAddComponentButton (GameObject go) {

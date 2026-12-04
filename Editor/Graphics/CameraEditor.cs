@@ -160,6 +160,19 @@ public sealed class CameraEditor : Camera {
         position = CameraPos;
         Engine.Graphics.UI.TextRenderer.AddText($"CameraEditor.position: {position:F2}");
 
+        /// A camera gesture started over the scene keeps control of the pointer even when
+        /// it passes over a floating panel — a raw-mode cursor that stopped being updated
+        /// used to stay hidden and wedged at the panel's edge. Once no button is held, the
+        /// pointer is handed back so the panel becomes clickable again.
+        bool cameraGesture = Inputs.Actions[RMB].pressed
+            || (Inputs.Actions[Alt].pressed && Inputs.Actions[LMB].pressed)
+            || Inputs.Actions[CameraDrag].pressed;
+
+        if (!EditorUI.Instance.isSceneUIHovered && !cameraGesture && !mouseBlocked) {
+            focusing();
+            if (!Inputs.isMouseVisible) Inputs.MouseShow();
+            return;
+        }
         if (!EditorUI.Instance.isSceneUIHovered) {
             focusing();
             return;
@@ -258,8 +271,9 @@ public sealed class CameraEditor : Camera {
                     && !Gizmos._gizmo_Selected.isInteracting) {
                     Raycast.RaycastSceneMesh(SceneManager.ActiveScene, ray, out MeshComponent? hitMeshComp, out Vector3 hitPos, out Vector3 hitNormal);
                     if (hitMeshComp is not null) {
-                        Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
-                    } else {
+                        if (Inputs.Actions[Inputs.Ctrl].pressed) Gizmos._gizmo_Selected.ToggleSelected(hitMeshComp.gameObject);
+                        else Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
+                    } else if (!Inputs.Actions[Inputs.Ctrl].pressed) {
                         Gizmos._gizmo_Selected.UpdateSelected(null);
                     }
                 }

@@ -306,6 +306,40 @@ public class Renderer {
         return true;
     }
 
+    /// <summary>
+    /// Renders an isolated set of render items through the normal view pipeline, as if they
+    /// were the whole scene (editor prefab preview). The raster path is forced — a preview
+    /// has no scene proxies for the ray tracer. The real queue is restored afterwards, so
+    /// this must run between the main view and the next frame.
+    /// </summary>
+    public void RenderItemsView (PostProcessStack stack, Camera camera, IReadOnlyList<RenderData> items, int width, int height) {
+        List<RenderData> backup = new(queue.Items);
+        bool rayTracing = Settings.RayTracing;
+        Settings.RayTracing = false;
+
+        queue.Clear();
+        shadowQueue.Clear();
+        int savedSceneItemCount = sceneItemCount;
+        sceneItemCount = items.Count;
+
+        try {
+            for (int i = 0; i < items.Count; i++) {
+                queue.Add(items[i]);
+                shadowQueue.Add(items[i]);
+            }
+            RenderView(stack, camera, int.MaxValue, width, height);
+        } finally {
+            queue.Clear();
+            shadowQueue.Clear();
+            for (int i = 0; i < backup.Count; i++) {
+                queue.Add(backup[i]);
+                shadowQueue.Add(backup[i]);
+            }
+            sceneItemCount = savedSceneItemCount;
+            Settings.RayTracing = rayTracing;
+        }
+    }
+
     /// <summary>Extra views (editor game view) render after the primary one; overhead is zero otherwise.</summary>
     protected virtual void RenderAdditionalViews () { }
     public void ClearFrame () {

@@ -48,20 +48,27 @@ public class RendererEditor : Renderer {
     /// as the queue limit so editor overlays (gizmos, wireframes) never leak into the game view.
     /// </summary>
     protected override void RenderAdditionalViews () {
-        if (!GameTab.WantsGameView) return;
+        if (GameTab.WantsGameView) {
+            Vector2 size = GameTab.RenderSize;
+            Camera? gameCamera = Engine.Graphics.Camera.Main;
+            if (size.X >= 1f && size.Y >= 1f && gameCamera is not null && !ReferenceEquals(gameCamera, MainCamera)) {
+                /// Dynamic resolution from GameTab, which fits the aspect of the game window
+                RenderView(GamePostProcess, gameCamera, sceneItemCount, (int)size.X, (int)size.Y);
+                GameTab.OnRendered(size);
 
-        Vector2 size = GameTab.RenderSize;
-        if (size.X < 1f || size.Y < 1f) return;
+                /// Leave the editor's output FBO bound — text and other de_DrawUI draws land in the scene view
+                PostProcess.BindOutputForOverlay();
+            }
+        }
 
-        Camera? gameCamera = Engine.Graphics.Camera.Main;
-        if (gameCamera is null || ReferenceEquals(gameCamera, MainCamera)) return;
-
-        /// Dynamic resolution from GameTab, which fits the aspect of the game window
-        RenderView(GamePostProcess, gameCamera, sceneItemCount, (int)size.X, (int)size.Y);
-        GameTab.OnRendered(size);
-
-        /// Leave the editor's output FBO bound — text and other de_DrawUI draws land in the scene view
-        PostProcess.BindOutputForOverlay();
+        /// Solo prefab view: its own scene items, camera and post stack.
+        if (PrefabTab.WantsPreview) {
+            Vector2 size = PrefabTab.PreviewRenderSize;
+            if (size.X >= 1f && size.Y >= 1f) {
+                PrefabPreview.Render((int)size.X, (int)size.Y);
+                PostProcess.BindOutputForOverlay();
+            }
+        }
     }
 
     protected override void Dispose () {

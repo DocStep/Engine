@@ -164,6 +164,7 @@ public class Scene : IAsset<Scene> {
         SceneManager.Instance.Scenes.Clear();
         SceneManager.Instance.Scenes.Add(scene);
         scene.MarkSaved();
+        SceneManager.de_SceneChanged?.Invoke();
         return scene;
     }
     private static void DestroyObjects (Scene scene) {

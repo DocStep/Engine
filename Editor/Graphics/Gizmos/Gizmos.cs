@@ -13,6 +13,14 @@ public static class Gizmos {
         GL = Renderer.GL;
         _gizmo_Selected = new GizmoSelected();
 
+        /// Selection points into the active scene; a scene change destroys those objects,
+        /// so the stale reference (and its gizmo) has to be dropped with the scene.
+        SceneManager.de_SceneChanged += () => {
+            _gizmo_Selected.UpdateSelected(null);
+            /// Undo commands captured values/objects from the replaced scene.
+            EditorHistory.Clear();
+        };
+
         _sh_Outline = new Shader("src/Shaders/Gizmos/Outline_Vertex.shader", 
             "src/Shaders/Gizmos/Outline_Fragment.shader", "Outline", isLit: false);
         _sh_Outline.SetVector3(uColor, Constants.cyan);
