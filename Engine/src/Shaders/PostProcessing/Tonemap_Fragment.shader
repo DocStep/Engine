@@ -6,6 +6,11 @@ out vec4 FragColor;
 
 uniform sampler2D uSceneColor;
 uniform sampler2D uDepth;
+uniform sampler2D uAO;          // blurred SSAO at reduced resolution, 1 = fully lit
+uniform int uAOEnabled = 0;
+uniform sampler2D uBloom;       // blurred bright pass at reduced resolution
+uniform int uBloomEnabled = 0;
+uniform float uBloomIntensity = 0.0;
 uniform float uExposure;
 uniform int uTonemapMode;
 
@@ -61,6 +66,9 @@ float IGN (vec2 p) {
 void main () {
     vec4 sceneColor = texture(uSceneColor, vUV);
     vec3 color = sceneColor.rgb*uExposure;
+    if (uAOEnabled == 1) color *= texture(uAO, vUV).r;
+    /// Bloom is HDR as well, so it gets the same exposure before tonemapping.
+    if (uBloomEnabled == 1) color += texture(uBloom, vUV).rgb*uBloomIntensity*uExposure;
     float d = texture(uDepth, vUV).r;
 
     // Skybox leaves depth at the clear value because it does not write depth.

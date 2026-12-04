@@ -22,8 +22,14 @@ public sealed class RayTracer : IDisposable {
     /// </summary>
     private const int MaxObjects = 1024;
     /// <summary>RGBA32F texels per proxy: kind/center, extents/smoothness, color/metallic,
-    /// emissive/world radius, world center, then the four inverse-model rows.</summary>
-    private const int ProxyFields = 9;
+    /// emissive/world radius, world center, the four inverse-model rows, then the local AABB
+    /// (min with texture slot in w) and its size, used to project texture UVs.</summary>
+    private const int ProxyFields = 11;
+
+    /// <summary>Distinct albedo textures the tracer can sample; extras fall back to flat color.</summary>
+    private const int MaxProxyTextures = 8;
+    private readonly uint[] _proxyTextures = new uint[MaxProxyTextures];
+    private int _proxyTextureCount;
 
     [Flags] private enum Primitive { Box = 0, Sphere = 1, Cylinder = 2, Torus = 3, Plane = 4 }
 
@@ -67,6 +73,7 @@ const int KIND_CYLINDER = 2;
 const int KIND_TORUS = 3;
 const int KIND_PLANE = 4;
 const float EPS = 1e-3;
+const float PI = 3.14159265;
 
 uniform vec2 uResolution;
 uniform vec3 uCamPos;
@@ -93,6 +100,67 @@ float ProxyWorldRadius (int index) { return ProxyField(index, 3).w; }
 /// Stored rows are the same 16 floats glUniformMatrix4fv receives, read back as columns.
 mat4 ProxyInvModel (int index) {
     return mat4(ProxyField(index, 5), ProxyField(index, 6), ProxyField(index, 7), ProxyField(index, 8));
+}
+/// Local-space AABB of the proxy's sub-mesh: min.xyz, texture slot in w, then the size.
+vec3 ProxyLocalMin (int index) { return ProxyField(index, 9).xyz; }
+/// -1 means "no texture"; test before rounding, because int(-1.0 + 0.5) truncates to 0.
+int ProxyTextureSlot (int index) {
+    float slot = ProxyField(index, 9).w;
+    return slot < 0.0 ? -1 : int(slot + 0.5);
+}
+vec3 ProxyLocalSize (int index) { return ProxyField(index, 10).xyz; }
+
+/// Albedo textures for proxies. GLSL 330 cannot index a sampler array dynamically, so the
+/// fixed slots are unrolled here; materials past the slot budget render with their flat color.
+uniform sampler2D uProxyTex0;
+uniform sampler2D uProxyTex1;
+uniform sampler2D uProxyTex2;
+uniform sampler2D uProxyTex3;
+uniform sampler2D uProxyTex4;
+uniform sampler2D uProxyTex5;
+uniform sampler2D uProxyTex6;
+uniform sampler2D uProxyTex7;
+
+/// textureLod 0 on purpose: implicit-LOD `texture()` takes screen-space derivatives, and in a
+/// ray tracer neighbouring pixels rarely lie on the same surface, so the LOD explodes and the
+/// sample collapses to the 1x1 mip (a blurry flat color).
+vec4 SampleProxyTexture (int slot, vec2 uv) {
+    if (slot == 0) return textureLod(uProxyTex0, uv, 0.0);
+    if (slot == 1) return textureLod(uProxyTex1, uv, 0.0);
+    if (slot == 2) return textureLod(uProxyTex2, uv, 0.0);
+    if (slot == 3) return textureLod(uProxyTex3, uv, 0.0);
+    if (slot == 4) return textureLod(uProxyTex4, uv, 0.0);
+    if (slot == 5) return textureLod(uProxyTex5, uv, 0.0);
+    if (slot == 6) return textureLod(uProxyTex6, uv, 0.0);
+    return textureLod(uProxyTex7, uv, 0.0);
+}
+
+/// Analytic UVs: there are no vertex UVs in a proxy hit, so project the local hit point onto
+/// the surface (spherical for spheres, tangent-plane for the rest) within the sub-mesh AABB.
+vec2 ProxyUV (int index, vec3 localPoint, vec3 localNormal) {
+    vec3 minPoint = ProxyLocalMin(index);
+    vec3 size = max(ProxyLocalSize(index), vec3(1e-5));
+    int kind = ProxyKind(index);
+    if (kind == KIND_SPHERE) {
+        /// Equirectangular mapping, same formula as SampleSphericalMap (defined below).
+        vec3 dir = normalize(localPoint - ProxyCenter(index));
+        vec2 uv = vec2(atan(dir.z, dir.x), asin(clamp(dir.y, -1.0, 1.0)));
+        uv *= vec2(0.1591, 0.3183);
+        return uv + 0.5;
+    }
+    vec2 uv;
+    if (kind == KIND_PLANE) {
+        uv = vec2((localPoint.x - minPoint.x)/size.x, (localPoint.z - minPoint.z)/size.z);
+        return uv;
+    }
+    vec3 n = abs(localNormal);
+    if (n.y >= n.x && n.y >= n.z)
+        uv = vec2((localPoint.x - minPoint.x)/size.x, (localPoint.z - minPoint.z)/size.z);
+    else if (n.x >= n.z)
+        uv = vec2((localPoint.z - minPoint.z)/size.z, (localPoint.y - minPoint.y)/size.y);
+    else
+        uv = vec2((localPoint.x - minPoint.x)/size.x, (localPoint.y - minPoint.y)/size.y);
+    return uv;
 }
 
 uniform vec3 uSunDir;
@@ -189,6 +257,12 @@ bool IntersectBox (vec3 ro, vec3 rd, vec3 center, vec3 halfSize, out float t, ou
 bool IntersectCylinder (vec3 ro, vec3 rd, vec3 center, float radius, float halfHeight, out float t, out vec3 normal) {
     t = -1.0; normal = vec3(0.0);
     vec3 o = ro - center;
+    /// Nearest of every candidate, not "side first, then the near cap". Viewing the platform
+    /// from above, the infinite cylinder's exit through the wall was accepted before the much
+    /// closer top cap, so the cap surface was never hit — the platform looked hollow.
+    float nearest = 1e20;
+    bool found = false;
+
     float a = dot(rd.xz, rd.xz);
     float b = dot(o.xz, rd.xz);
     float c = dot(o.xz, o.xz) - radius*radius;
@@ -197,34 +271,39 @@ bool IntersectCylinder (vec3 ro, vec3 rd, vec3 center, float radius, float halfH
         float disc = b*b - a*c;
         if (disc >= 0.0) {
             float root = sqrt(disc);
-            float t0 = (-b - root)/a;
-            float t1 = (-b + root)/a;
             for (int i = 0; i < 2; i++) {
-                float candidate = i == 0 ? t0 : t1;
+                float candidate = (-b - root)/a;
+                if (i == 1) candidate = (-b + root)/a;
                 if (candidate < EPS) continue;
                 float y = o.y + rd.y*candidate;
                 if (abs(y) > halfHeight) continue;
-                t = candidate;
-                vec3 p = o + rd*t;
-                normal = normalize(vec3(p.x, 0.0, p.z));
-                return true;
+                if (candidate < nearest) {
+                    nearest = candidate;
+                    vec3 p = o + rd*candidate;
+                    normal = normalize(vec3(p.x, 0.0, p.z));
+                    found = true;
+                }
+                /// roots are ordered, so the second one is always farther
+                break;
             }
         }
     }
 
     if (abs(rd.y) > 1e-8) {
-        float capY = rd.y > 0.0 ? -halfHeight : halfHeight;
-        float candidate = (capY - o.y)/rd.y;
-        if (candidate > EPS) {
+        for (int i = 0; i < 2; i++) {
+            float capY = i == 0 ? -halfHeight : halfHeight;
+            float candidate = (capY - o.y)/rd.y;
+            if (candidate < EPS || nearest <= candidate) continue;
             vec3 p = o + rd*candidate;
-            if (dot(p.xz, p.xz) <= radius*radius) {
-                t = candidate;
-                normal = vec3(0.0, sign(capY), 0.0);
-                return true;
-            }
+            if (dot(p.xz, p.xz) > radius*radius) continue;
+            nearest = candidate;
+            normal = vec3(0.0, sign(capY), 0.0);
+            found = true;
         }
     }
-    return false;
+
+    if (found) t = nearest;
+    return found;
 }
 
 float SdTorus (vec3 p, float major, float tube) {
@@ -250,17 +329,44 @@ bool IntersectTorus (vec3 ro, vec3 rd, vec3 center, float major, float tube, out
     float tExit = -b + root;
     if (tExit < tEnter) return false;
 
-    float march = tEnter + 1e-3;
-    for (int i = 0; i < 96; i++) {
+    /// Fixed-density march with a step below the tube radius instead of sphere tracing.
+    /// Near tangency the SDF distance shrinks far faster than the budget allows, so grazing
+    /// rays ran out of steps before reaching a thin tube and the ring broke into arcs.
+    /// The marched span is only the bounding sphere's inside chord, so the loop stays short.
+    float span = tExit - tEnter;
+    if (span <= 0.0) return false;
+    float stepLength = max(tube*0.5, 1e-4);
+    int steps = int(clamp(span/stepLength, 64.0, 1024.0));
+    stepLength = span/float(steps);
+    /// Strictly inside the tube. An epsilon tolerance counted rays that merely hug the
+    /// surface as hits, so shadow rays at shallow angles to the sun self-occluded and the
+    /// torus picked up a moiré banding.
+    float march = tEnter + stepLength*0.5;
+    float previousT = tEnter;
+    for (int i = 0; i < steps; i++) {
         vec3 p = o + rd*march;
         float d = SdTorus(p, major, tube);
-        if (d < 1e-3) {
-            t = march;
-            normal = TorusNormal(p, major);
+        if (d < 0.0) {
+            /// Refine where the ray actually entered the tube: a hit up to half a step deep
+            /// gives a visibly wrong normal and leaves the point inside the solid, where the
+            /// shadow ray immediately self-occludes (banded shading around the tube).
+            vec3 surfacePoint = p;
+            for (int k = 0; k < 8; k++) {
+                float mid = (previousT + march)*0.5;
+                vec3 midPoint = o + rd*mid;
+                if (SdTorus(midPoint, major, tube) < 0.0) {
+                    march = mid;
+                } else {
+                    previousT = mid;
+                    surfacePoint = midPoint;
+                }
+            }
+            t = previousT;
+            normal = TorusNormal(surfacePoint, major);
             return true;
         }
-        march += max(d, 5e-4);
-        if (march > tExit) break;
+        previousT = march;
+        march += stepLength;
     }
     return false;
 }
@@ -317,6 +423,7 @@ Hit TraceScene (Ray ray) {
         float t;
         vec3 localNormal;
         if (!IntersectLocal(kind, ro, rd, center, extents, t, localNormal)) continue;
+        vec3 localHit = ro + rd*t;
         t /= directionLength;
         if (t <= EPS || t >= best.t) continue;
 
@@ -326,6 +433,9 @@ Hit TraceScene (Ray ray) {
         /// (M^-1)^T maps local normals to world space for any affine transform
         best.normal = normalize(transpose(mat3(invModel))*localNormal);
         best.albedo = ProxyColor(i);
+        /// Same combine as Lit3: albedo = uColor * texture sample.
+        int textureSlot = ProxyTextureSlot(i);
+        if (textureSlot >= 0) best.albedo *= SampleProxyTexture(textureSlot, ProxyUV(i, localHit, localNormal)).rgb;
         best.emissive = ProxyEmissive(i);
         best.smoothness = ProxySmoothness(i);
         best.metallic = ProxyMetallic(i);
@@ -364,14 +474,31 @@ vec3 Shade (Hit hit, Ray ray, vec3 normal) {
         if (Occluded(shadowRay)) shadow = 0.0;
     }
 
+    /// Same smoothness -> roughness mapping as the raster shader. The old mapping put all
+    /// reflection below smoothness 0.5 at exactly zero, which turned the materials grid into
+    /// flat black cells instead of following the smooth/matte row.
+    float rough = clamp(1.0 - hit.smoothness, 0.045, 1.0);
+    float alpha = rough*rough;
+    vec3 V = -ray.direction;
+    float NoV = max(dot(normal, V), 1e-3);
+    vec3 F0 = mix(vec3(0.04), hit.albedo, hit.metallic);
+
     vec3 sun = uSunColor*uSunIntensity;
     vec3 ambient = uAmbientColor*uAmbientIntensity;
     vec3 diffuse = hit.albedo*(ambient + sun*ndl*shadow)*(1.0 - hit.metallic);
 
-    vec3 halfway = normalize(toLight - ray.direction);
-    float specPower = mix(8.0, 512.0, hit.smoothness*hit.smoothness);
-    float specular = pow(max(dot(normal, halfway), 0.0), specPower)*hit.smoothness;
-    return diffuse + sun*specular*shadow*(1.0 - hit.metallic);
+    /// Single-sample GGX: no area-light widening, but the highlight responds to smoothness
+    /// the same way the raster shader does.
+    vec3 halfway = normalize(toLight + V);
+    float NoH = max(dot(normal, halfway), 0.0);
+    float denom = NoH*NoH*(alpha*alpha - 1.0) + 1.0;
+    float D = alpha*alpha/(PI*denom*denom + 1e-6);
+    float Vis = 0.25/max(NoV*max(ndl, 1e-4), 1e-4);
+    float VoH = max(dot(V, halfway), 0.0);
+    vec3 F = F0 + (1.0 - F0)*pow(1.0 - VoH, 5.0);
+    vec3 specular = D*Vis*F*(ndl > 0.0 ? ndl : 0.0)*sun*shadow;
+
+    return diffuse + specular;
 }
 
 /// Distance to the primary (camera) hit, or -1 when the primary ray misses the scene.
@@ -397,8 +524,9 @@ vec3 Trace (Ray initialRay) {
         vec3 view = -ray.direction;
         float cosView = max(dot(normal, view), 0.0);
         float fresnel = 0.04 + 0.96*pow(1.0 - cosView, 5.0);
-        float gloss = clamp(1.0 - (1.0 - hit.smoothness)*2.0, 0.0, 1.0);
-        float reflectionWeight = clamp(mix(fresnel, 1.0, hit.metallic)*gloss, 0.0, 0.95);
+        /// Smoothness scales the mirror response instead of clipping it at 0.5: a 0-smoothness
+        /// surface keeps its diffuse color, a 1-smoothness surface reflects like the raster path.
+        float reflectionWeight = clamp(mix(fresnel, 1.0, hit.metallic)*hit.smoothness, 0.0, 0.95);
 
         radiance += throughput*(Shade(hit, ray, normal)*(1.0 - reflectionWeight) + hit.emissive);
 
@@ -438,6 +566,18 @@ void main () {
         if (uDebug == 2) {
             Hit hit = TraceScene(Ray(uCamPos, dir));
             FragColor = vec4(vec3(hit.hit ? hit.t/40.0 : 0.0), 1.0);
+            return;
+        }
+        if (uDebug == 3) {
+            /// Albedo after texture sampling, to check projected UVs.
+            Hit hit = TraceScene(Ray(uCamPos, dir));
+            FragColor = vec4(hit.hit ? hit.albedo : vec3(0.0), 1.0);
+            return;
+        }
+        if (uDebug == 4) {
+            /// Raw sample of proxy texture slot 0 across the screen: shows which texture unit
+            /// the sampler actually reads.
+            FragColor = vec4(SampleProxyTexture(0, vUV).rgb, 1.0);
             return;
         }
         color += Trace(Ray(uCamPos, dir));
@@ -509,6 +649,10 @@ void main () {
         _shader.Use();
         _shader.SetInt("uSkybox", 0);
         _shader.SetInt("uObjects", 1);
+        /// Proxy albedo textures take the units after the skybox and the proxy field texture.
+        /// SetInt takes the *unit index* here, not the GL_TEXTURE2 constant.
+        for (int i = 0; i < MaxProxyTextures; i++)
+            _shader.SetInt("uProxyTex" + i, 2 + i);
     }
 
     public void Render (PostProcessStack stack, IReadOnlyList<RenderData> items, int itemLimit, int width, int height, RenderSettings settings) {
@@ -534,6 +678,14 @@ void main () {
         Vector3 cameraPosition = Vector3.Transform(Vector3.Zero, invView);
 
         _shader.Use();
+        /// Sampler units are set every frame: if the shader program was ever recompiled (the
+        /// editor reloads changed shaders), the constructor-time values would be gone and every
+        /// sampler would fall back to unit 0 — the skybox. The value is the texture *unit index*,
+        /// not the GL_TEXTURE2 constant (33986 would be out of range and clamp to 0).
+        _shader.SetInt("uSkybox", 0);
+        _shader.SetInt("uObjects", 1);
+        for (int i = 0; i < MaxProxyTextures; i++)
+            _shader.SetInt("uProxyTex" + i, 2 + i);
         _shader.SetVector2("uResolution", _width, _height);
         _shader.SetVector3("uCamPos", cameraPosition);
         _shader.SetMatrix4x4("uInvViewProj", invViewProjection);
@@ -576,6 +728,13 @@ void main () {
         } else {
             _shader.SetFloat("uSkyIntensity", 0f);
         }
+
+        /// Proxy albedo textures, in the order CollectProxies assigned their slots.
+        for (int i = 0; i < _proxyTextureCount; i++) {
+            gl.ActiveTexture((TextureUnit)((int)TextureUnit.Texture2 + i));
+            gl.BindTexture(TextureTarget.Texture2D, _proxyTextures[i]);
+        }
+        gl.ActiveTexture(TextureUnit.Texture0);
 
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, _fbo);
         gl.Viewport(0, 0, (uint)_width, (uint)_height);
@@ -664,6 +823,7 @@ void main () {
     /// <summary>Fills the proxy arrays from the frame's render queue; returns the object count.</summary>
     private int CollectProxies (IReadOnlyList<RenderData> items, int itemLimit) {
         int count = 0;
+        _proxyTextureCount = 0;
         int limit = ProxyOnly >= 0 ? Math.Min(itemLimit, items.Count) : Math.Min(Math.Min(itemLimit, items.Count), ProxyCap);
         for (int i = 0; i < limit; i++) {
             if (ProxyOnly >= 0 && i != ProxyOnly) continue;
@@ -671,10 +831,34 @@ void main () {
             Mesh? mesh = data.mesh;
             Material? material = data.material;
             if (mesh is null || material is null) continue;
-            if (material.shader is null || !material.shader.isLit) continue;
-            if (material.Pass != RenderPass.Opaque) continue;
+            if (material.shader is null) continue;
+            /// UI/gizmo passes are drawn as overlays on top of the traced image, never as scene
+            /// proxies. Transparent materials have no alpha in the tracer, but leaving them out
+            /// made whole objects (the textured plane, reflection-group meshes) vanish.
+            if (material.Pass is RenderPass.UI or RenderPass.Gizmo) continue;
 
-            AABB bounds = mesh.LocalAABB;
+            /// The reflection material is an unlit skybox mirror in the raster path; in the
+            /// tracer the equivalent is a white, fully metallic, nearly smooth surface.
+            bool mirror = material.shader.Name.Contains("Reflection", StringComparison.OrdinalIgnoreCase)
+                || (material.Path?.Contains("Reflection", StringComparison.OrdinalIgnoreCase) ?? false);
+            Vector3 proxyColor = mirror ? Vector3.One : material.Get(Shader.uColor, Vector3.One);
+            float proxySmoothness = mirror ? 0.98f : material.Get(Shader.uSmoothness, 0.5f);
+            float proxyMetallic = mirror ? 1f : material.Get(Shader.uMetallic, 0f);
+
+            /// Albedo texture in one of the tracer's fixed sampler slots. The slot is stored in
+            /// the proxy and sampled with projected UVs, so the textured plane no longer traces
+            /// as a flat white rectangle.
+            int textureSlot = -1;
+            if (material.textures.TryGetValue(Shader.uTexture, out Texture? texture)
+                && texture is not null && texture.Handle != 0)
+                textureSlot = FindProxyTextureSlot(texture.Handle);
+
+            /// Sub-mesh items (OBJ usemtl groups) each need their own proxy volume. Sharing the
+            /// whole-mesh AABB made every sub-mesh a duplicate of the same primitive, so a
+            /// multi-material plane traced as one material across the entire surface.
+            AABB bounds = data.indexCount > 0 && data.indexCount < mesh.IndexCount
+                ? SubMeshBounds(mesh, data.indexOffset, data.indexCount)
+                : mesh.LocalAABB;
             Vector3 size = bounds.Max - bounds.Min;
             if (size.X <= 0f && size.Y <= 0f && size.Z <= 0f) continue;
 
@@ -716,13 +900,12 @@ void main () {
             _proxyData[field + 4] = extents.X;
             _proxyData[field + 5] = extents.Y;
             _proxyData[field + 6] = extents.Z;
-            _proxyData[field + 7] = material.Get(Shader.uSmoothness, 0.5f);
+            _proxyData[field + 7] = proxySmoothness;
 
-            Vector3 color = material.Get(Shader.uColor, Vector3.One);
-            _proxyData[field + 8] = color.X;
-            _proxyData[field + 9] = color.Y;
-            _proxyData[field + 10] = color.Z;
-            _proxyData[field + 11] = material.Get(Shader.uMetallic, 0f);
+            _proxyData[field + 8] = proxyColor.X;
+            _proxyData[field + 9] = proxyColor.Y;
+            _proxyData[field + 10] = proxyColor.Z;
+            _proxyData[field + 11] = proxyMetallic;
 
             Vector3 emissive = material.Get(Shader.uEmissive, Vector3.Zero);
             _proxyData[field + 12] = emissive.X;
@@ -754,10 +937,55 @@ void main () {
             _proxyData[field + 34] = inverse.M43;
             _proxyData[field + 35] = inverse.M44;
 
+            /// Local AABB of the sub-mesh and the texture slot, used to project UVs.
+            _proxyData[field + 36] = bounds.Min.X;
+            _proxyData[field + 37] = bounds.Min.Y;
+            _proxyData[field + 38] = bounds.Min.Z;
+            _proxyData[field + 39] = textureSlot;
+
+            _proxyData[field + 40] = size.X;
+            _proxyData[field + 41] = size.Y;
+            _proxyData[field + 42] = size.Z;
+            _proxyData[field + 43] = 0f;
+
             count++;
             if (count >= MaxObjects) break;
         }
         return count;
+    }
+
+    /// <summary>Deduplicated texture slot for this frame, or -1 when the slot budget is full.</summary>
+    private int FindProxyTextureSlot (uint handle) {
+        for (int i = 0; i < _proxyTextureCount; i++)
+            if (_proxyTextures[i] == handle) return i;
+        if (_proxyTextureCount >= MaxProxyTextures) return -1;
+        _proxyTextures[_proxyTextureCount] = handle;
+        return _proxyTextureCount++;
+    }
+
+    /// <summary>Local-space AABB of one sub-mesh's index range, inflated a little so a flat
+    /// sub-mesh (e.g. one cube face) never becomes a zero-thickness box proxy.</summary>
+    private static AABB SubMeshBounds (Mesh mesh, uint indexOffset, uint indexCount) {
+        MeshData? data = mesh.Data;
+        if (data?.Indices is null || data.Indices.Length == 0) return mesh.LocalAABB;
+
+        Vertex[] vertices = data.Vertices;
+        uint end = Math.Min((uint)data.Indices.Length, indexOffset + indexCount);
+        Vector3 min = new(float.MaxValue);
+        Vector3 max = new(float.MinValue);
+        bool any = false;
+        for (uint i = indexOffset; i < end; i++) {
+            uint index = data.Indices[i];
+            if (index >= vertices.Length) continue;
+            Vector3 position = vertices[index].Position;
+            min = Vector3.Min(min, position);
+            max = Vector3.Max(max, position);
+            any = true;
+        }
+        if (!any) return mesh.LocalAABB;
+
+        float inflate = MathF.Max((max - min).Length()*0.002f, 1e-3f);
+        return new AABB(min - new Vector3(inflate), max + new Vector3(inflate));
     }
 
     /// <summary>World-space bounding sphere of the mesh's local AABB under the item's model matrix.</summary>

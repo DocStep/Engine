@@ -46,6 +46,17 @@ public class PostProcessStack : IDisposable {
     [Hide] uint _aoResult = 0;
 
     /// <summary>
+    /// Downsampled, blurred bright pass. The tonemap adds it back into the scene color, so
+    /// emissive surfaces glow without a separate composite pass.
+    /// </summary>
+    [Hide] public uint BloomTexture => _bloomResult;
+    [Hide] public Vector2 BloomSize => new(_bloomWidth, _bloomHeight);
+    [Hide] uint _bloomResult = 0;
+    [Hide] uint[] _bloomFbo = new uint[2];
+    [Hide] uint[] _bloomColor = new uint[2];
+    [Hide] int _bloomWidth, _bloomHeight, _bloomScale;
+
+    /// <summary>
     /// Editor views draw gizmos and text into the output target after post, so they need the
     /// scene depth copied over and a scrubbed alpha channel. Game views skip both — that is a
     /// full-resolution depth+stencil blit and a full-screen clear per frame.
@@ -99,6 +110,64 @@ public class PostProcessStack : IDisposable {
 
     /// <summary>Views that never run AO (ray tracing) drop the previous result so tonemap skips it.</summary>
     public void ClearAO () => _aoResult = 0;
+
+    /// <summary>
+    /// Builds the bloom result: threshold+downsample the HDR scene, then two separable blur
+    /// iterations (H/V ping-pong) so the halo spreads without a wider kernel.
+    /// </summary>
+    public void RunBloom (PostProcessPass prefilter, PostProcessPass blurH, PostProcessPass blurV, int scale = 4) {
+        if (!Enabled) {
+            _bloomResult = 0;
+            return;
+        }
+
+        scale = Math.Clamp(scale, 2, 8);
+        EnsureBloomTargets(scale);
+        GL gl = Renderer.GL;
+
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFbo[0]);
+        SetDrawBuffer(_bloomFbo[0]);
+        PrepareFullscreenPass(_bloomWidth, _bloomHeight);
+        prefilter.Apply(_sceneColor, _sceneDepth);
+
+        for (int iteration = 0; iteration < 2; iteration++) {
+            gl.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFbo[1]);
+            SetDrawBuffer(_bloomFbo[1]);
+            PrepareFullscreenPass(_bloomWidth, _bloomHeight);
+            blurH.Apply(_bloomColor[0], _sceneDepth);
+
+            gl.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFbo[0]);
+            SetDrawBuffer(_bloomFbo[0]);
+            PrepareFullscreenPass(_bloomWidth, _bloomHeight);
+            blurV.Apply(_bloomColor[1], _sceneDepth);
+        }
+
+        /// The tonemap pass adds this in; views without bloom clear it.
+        _bloomResult = _bloomColor[0];
+    }
+
+    public void ClearBloom () => _bloomResult = 0;
+
+    /// <summary>Bloom targets are sized by their own scale, independent of the effect chain.</summary>
+    void EnsureBloomTargets (int scale) {
+        int w = Math.Max(1, _width/scale);
+        int h = Math.Max(1, _height/scale);
+        if (_bloomFbo[0] != 0 && scale == _bloomScale && w == _bloomWidth && h == _bloomHeight) return;
+
+        for (int i = 0; i < 2; i++) {
+            DeleteFramebuffer(_bloomFbo[i]);
+            DeleteTexture(_bloomColor[i]);
+            _bloomFbo[i] = 0;
+            _bloomColor[i] = 0;
+        }
+        _bloomResult = 0;
+
+        _bloomScale = scale;
+        _bloomWidth = w;
+        _bloomHeight = h;
+        for (int i = 0; i < 2; i++)
+            _bloomFbo[i] = CreateFbo(w, h, out _bloomColor[i], out _, withDepth: false, hdr: true);
+    }
 
     /// <summary>AO targets are sized by the AO scale, independent of the effect-chain ping targets.</summary>
     void EnsureAOTargets (int scale) {
@@ -427,6 +496,15 @@ public class PostProcessStack : IDisposable {
         }
         _aoScale = 0;
         _aoResult = 0;
+
+        for (int i = 0; i < 2; i++) {
+            DeleteFramebuffer(_bloomFbo[i]);
+            DeleteTexture(_bloomColor[i]);
+            _bloomFbo[i] = 0;
+            _bloomColor[i] = 0;
+        }
+        _bloomScale = 0;
+        _bloomResult = 0;
 
         DeleteFramebuffer(_outputFbo);
         DeleteTexture(_outputColor);

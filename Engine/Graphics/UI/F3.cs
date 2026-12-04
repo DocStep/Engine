@@ -45,6 +45,8 @@ public partial class TextRenderer {
         DrawGraph(GcGraph, 0.5f, targetWidth, panelX + PerformanceGraphStyle.GraphPadding,
             6f + PerformanceGraphStyle.SecondGraphOffset, PerformanceGraphStyle.Gc);
 
+        /// Copy from the post-process output (RGBA8), never from whatever FBO happened to be bound.
+        Renderer.Instance.PostProcess.BindOutputForOverlay();
         CaptureTextBackground(targetWidth, targetHeight);
         DrawGraphLabels(FpsGraph, 33.3f, targetWidth, panelX + PerformanceGraphStyle.GraphPadding, 6, PerformanceGraphStyle.Fps,
             $"{Time.FPS:0} FPS", $"{frameMs:0.0} ms", null);
@@ -52,9 +54,12 @@ public partial class TextRenderer {
             6f + PerformanceGraphStyle.SecondGraphOffset, PerformanceGraphStyle.Gc,
             "GC", $"{gcMb:0.00} MB", $"Total: {totalThreadMb:0.0} MB");
 
+        /// The composite background replacement erases any glyph pixels a later line covers,
+        /// so the line pitch has to clear the 24 px atlas glyph boxes (with their offsets).
+        float linePitch = _atlas.FontSize + 8f;
         int count = Texts.Count;
         for (int i = 0; i < count; i++)
-            DrawText(Texts[i].text, Constants.textRendererMarginLeft, (i + 1) * 20, targetWidth, targetHeight,
+            DrawText(Texts[i].text, Constants.textRendererMarginLeft, (i + 1) * linePitch, targetWidth, targetHeight,
                 false, Vector3.One, compositeWithBackground: true);
     }
 

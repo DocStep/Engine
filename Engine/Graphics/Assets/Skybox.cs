@@ -146,7 +146,9 @@ public class Skybox : IDisposable {
         GL gl = Renderer.GL;
 
         int baseW = srcW, baseH = srcH;
-        int mipLevels = Math.Min((int)MathF.Floor(MathF.Log2(baseW)) + 1, 6);
+        /// Full mip chain (was capped at 6, which left the roughest reflections under-blurred
+        /// for a 2k equirect). The last few levels are tiny, so the extra prefilter cost is small.
+        int mipLevels = Math.Min((int)MathF.Floor(MathF.Log2(baseW)) + 1, 12);
 
         prefilteredHandle = gl.GenTexture();
         gl.BindTexture(TextureTarget.Texture2D, prefilteredHandle);

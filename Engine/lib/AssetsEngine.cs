@@ -14,6 +14,9 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _sh_Lit_Instanced = new Shader("src/Shaders/Lit_Vertex.shader", "src/Shaders/Lit3_Fragment.shader", "Lit", isLit: true);
         SaveBuiltin(_sh_Lit_Instanced, "src/Shaders/Lit.shader");
         ///
+        _sh_Ambient = new Shader("src/Shaders/Lit_Vertex.shader", "src/Shaders/Ambient_Fragment.shader", "Ambient", isLit: true);
+        SaveBuiltin(_sh_Ambient, "src/Shaders/Ambient.shader");
+        ///
         _sh_Unlit = new Shader("src/Shaders/Unlit_Vertex.shader", "src/Shaders/Unlit_Fragment.shader", "Unlit", isLit: false);
         SaveBuiltin(_sh_Unlit, "src/Shaders/Unlit.shader");
         ///
@@ -173,11 +176,31 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mat_SSAO_Blur = new MaterialSSAOBlur(_sh_SSAO_Blur);
         SaveBuiltin(_mat_SSAO_Blur, "src/Materials/SSAO_Blur.mat");
 
-        _sh_SSAO_Composite = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
+        _sh_SSAO_Composite = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
             "src/Shaders/PostProcessing/SSAO_Composite_Fragment.shader", "SSAO_Composite");
         SaveBuiltin(_sh_SSAO_Composite, "src/Shaders/SSAO_Composite.shader");
         _mat_SSAO_Composite = new MaterialSSAOComposite(_sh_SSAO_Composite);
         SaveBuiltin(_mat_SSAO_Composite, "src/Materials/SSAO_Composite.mat");
+
+        /// Bloom: threshold + downsample, then two separable blur iterations. Emissive
+        /// surfaces (core glow, lava, lamp bulbs) light up instead of reading as flat color.
+        _sh_BloomPrefilter = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
+            "src/Shaders/PostProcessing/Bloom_Prefilter_Fragment.shader", "Bloom_Prefilter");
+        SaveBuiltin(_sh_BloomPrefilter, "src/Shaders/Bloom_Prefilter.shader");
+        _mat_BloomPrefilter = new MaterialBloomPrefilter(_sh_BloomPrefilter) { Name = "Bloom_Prefilter", };
+        /// Luminance above 1.0 glows: tonemapped-white UI and sunlit diffuse stay clean,
+        /// emissive materials (uEmissive > 1) bloom.
+        _mat_BloomPrefilter.SetFloat("uThreshold", 1.15f);
+        _mat_BloomPrefilter.SetFloat("uKnee", 0.6f);
+        SaveBuiltin(_mat_BloomPrefilter, "src/Materials/Bloom_Prefilter.mat");
+
+        _sh_BloomBlur = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
+            "src/Shaders/PostProcessing/Bloom_Blur_Fragment.shader", "Bloom_Blur");
+        SaveBuiltin(_sh_BloomBlur, "src/Shaders/Bloom_Blur.shader");
+        _mat_BloomBlurH = new MaterialBloomBlur(_sh_BloomBlur) { Name = "Bloom_Blur_H", direction = new Vector2(1f, 0f), };
+        SaveBuiltin(_mat_BloomBlurH, "src/Materials/Bloom_Blur_H.mat");
+        _mat_BloomBlurV = new MaterialBloomBlur(_sh_BloomBlur) { Name = "Bloom_Blur_V", direction = new Vector2(0f, 1f), };
+        SaveBuiltin(_mat_BloomBlurV, "src/Materials/Bloom_Blur_V.mat");
 
         _sh_Vignette = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader", 
             "src/Shaders/PostProcessing/Vignette_Fragment.shader", "Vignette");
@@ -219,6 +242,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
 
     /// Main
     public readonly static Shader _sh_Lit_Instanced = null!;
+    /// Stylized smooth-lighting program used by RenderMode.Ambient as a lit-material override.
+    public readonly static Shader _sh_Ambient = null!;
     public readonly static Shader _sh_Unlit = null!;
     public readonly static Shader _sh_Unlit_Instanced = null!;
     public readonly static Shader _sh_UI = null!;
@@ -270,6 +295,11 @@ public class AssetsEngine : Singleton<AssetsEngine> {
     public readonly static Material _mat_SSAO_Blur = null!;
     public readonly static Shader _sh_SSAO_Composite = null!;
     public readonly static Material _mat_SSAO_Composite = null!;
+    public readonly static Shader _sh_BloomPrefilter = null!;
+    public readonly static Material _mat_BloomPrefilter = null!;
+    public readonly static Shader _sh_BloomBlur = null!;
+    public readonly static MaterialBloomBlur _mat_BloomBlurH = null!;
+    public readonly static MaterialBloomBlur _mat_BloomBlurV = null!;
     public readonly static Shader _sh_Vignette = null!;
     public readonly static Material _mat_Vignette = null!;
     public readonly static Shader _sh_CameraFocus = null!;
@@ -310,6 +340,7 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mesh_Cone.Dispose();
 
         _sh_Lit_Instanced.Dispose();
+        _sh_Ambient.Dispose();
         _sh_Unlit.Dispose();
         _sh_Depth.Dispose();
         _sh_Grayscale.Dispose();
@@ -321,6 +352,8 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _sh_SSAO.Dispose();
         _sh_SSAO_Blur.Dispose();
         _sh_SSAO_Composite.Dispose();
+        _sh_BloomPrefilter.Dispose();
+        _sh_BloomBlur.Dispose();
         _sh_CameraFocus.Dispose();
 
         _sh_Skybox.Dispose();

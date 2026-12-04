@@ -12,14 +12,17 @@ public sealed class RenderState {
     private static GL GL => Renderer.GL;
 
 
-    /// Applies material GL state and shader only if they changed, returns the shader
-    public Shader Bind (Material material) {
-        if (!ReferenceEquals(material, _material)) ApplyMaterialState(material);
+    /// Applies material GL state and shader only if they changed, returns the shader.
+    /// <paramref name="shaderOverride"/> lets a render mode draw the same material through a
+    /// replacement program (the ambient mode swaps the lit shader). Materials drawn through an
+    /// override are re-bound every time, since the override is not recorded on the material.
+    public Shader Bind (Material material, Shader? shaderOverride = null) {
+        if (!ReferenceEquals(material, _material) || shaderOverride is not null) ApplyMaterialState(material);
 
-        Shader shader = material.shader;
+        Shader shader = shaderOverride ?? material.shader;
         if (!ReferenceEquals(shader, _shader)) shader.Use();
 
-        _material = material;
+        _material = shaderOverride is null ? material : null;
         _shader = shader;
         return shader;
     }

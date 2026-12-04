@@ -51,11 +51,24 @@ public class Renderer {
                         shader.SetInt(uAO, 2);
                     }
                     shader.SetInt(uAOEnabled, ao ? 1 : 0);
+
+                    /// Bloom: emissive surfaces glow here instead of a separate composite pass
+                    bool bloom = stack is not null && stack.BloomTexture != 0;
+                    if (bloom) {
+                        GL.ActiveTexture(TextureUnit.Texture3);
+                        GL.BindTexture(TextureTarget.Texture2D, stack!.BloomTexture);
+                        shader.SetInt(uBloom, 3);
+                    }
+                    shader.SetInt(uBloomEnabled, bloom ? 1 : 0);
+                    shader.SetFloat(uBloomIntensity, Settings.BloomIntensity);
                 }
             },
         };
         SsaoPass = new PostProcessPass(_mat_SSAO);
         SsaoBlurPass = new PostProcessPass(_mat_SSAO_Blur);
+        BloomPrefilterPass = new PostProcessPass(_mat_BloomPrefilter);
+        BloomBlurHPass = new PostProcessPass(_mat_BloomBlurH);
+        BloomBlurVPass = new PostProcessPass(_mat_BloomBlurV);
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Depth));
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Grayscale));
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Depth));
@@ -102,6 +115,9 @@ public class Renderer {
     public readonly TextRenderer TextRenderer = null!;
     protected readonly PostProcessPass SsaoPass = null!;
     protected readonly PostProcessPass SsaoBlurPass = null!;
+    protected readonly PostProcessPass BloomPrefilterPass = null!;
+    protected readonly PostProcessPass BloomBlurHPass = null!;
+    protected readonly PostProcessPass BloomBlurVPass = null!;
     protected readonly PostProcessPass FxaaPass = null!;
 
     /// <summary>Quality knobs, edited live from the Graphics tab.</summary>
@@ -192,9 +208,9 @@ public class Renderer {
         SetTargetSize();
 
         long stage = FrameProfiler.Begin(FrameProfiler.Stage.Shadow);
-        /// The ray-traced view computes its own analytic shadows, so the shadow maps would be
-        /// rendered and never sampled.
-        if (!Settings.RayTracing) DrawShadowPasses();
+        /// The ray-traced view computes its own analytic shadows, and the ambient view ignores
+        /// sun shadow maps entirely, so only the raster mode renders them.
+        if (Settings.Mode == RenderMode.Raster) DrawShadowPasses();
         FrameProfiler.End(FrameProfiler.Stage.Shadow, stage);
 
         RenderView(PostProcess, Camera, int.MaxValue);
@@ -253,7 +269,7 @@ public class Renderer {
         /// Ray-traced mode replaces the whole raster scene path: no shadow sampling, no sky
         /// triangle, no AO. The trace writes straight into the view's HDR scene color, then the
         /// normal tonemap/FXAA chain runs as usual.
-        if (Settings.RayTracing && RunRayTracedView(stack)) return;
+        if (Settings.Mode == RenderMode.RayTraced && RunRayTracedView(stack)) return;
 
         /// Super-sampled views keep the full normal buffer; the secondary view never runs AO
         stack.UseNormals = Settings.SSAO;
@@ -279,6 +295,8 @@ public class Renderer {
         FrameProfiler.End(FrameProfiler.Stage.Transparent, stage);
 
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
+        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
+        else stack.ClearBloom();
         stack.Run();
         FrameProfiler.End(FrameProfiler.Stage.Post, stage);
     }
@@ -301,9 +319,46 @@ public class Renderer {
 
         state.Reset(); /// RayTracer changed GL state behind the cache
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
+        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
+        else stack.ClearBloom();
         stack.Run();
         FrameProfiler.End(FrameProfiler.Stage.Post, stage);
+
+        /// The raster path draws Canvas/UI queue items in DrawTransparents; the traced path
+        /// returns before that, so UI would silently vanish. Draw them over the resolved image.
+        DrawUIQueue();
         return true;
+    }
+
+    /// <summary>Draws RenderPass.UI queue items into the view's output target.</summary>
+    protected void DrawUIQueue () {
+        int limit = Math.Min(queue.Items.Count, viewItemLimit);
+        if (limit <= 0) return;
+
+        bool any = false;
+        for (int i = 0; i < limit; i++)
+            if (queue.Items[i].material is { Pass: RenderPass.UI }) { any = true; break; }
+        if (!any) return;
+
+        viewPostProcess.BindOutputForOverlay();
+        gl.Enable(EnableCap.DepthTest);
+        gl.DepthFunc(DepthFunction.Lequal);
+        gl.DepthMask(false);
+        gl.Enable(EnableCap.Blend);
+        gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+
+        state.Reset();
+        ViewVersion++;
+
+        for (int i = 0; i < limit; i++) {
+            RenderData info = queue.Items[i];
+            if (info.material is not { Pass: RenderPass.UI }) continue;
+            DrawRenderInfo(info);
+        }
+
+        gl.DepthMask(true);
+        gl.Disable(EnableCap.Blend);
+        state.Reset();
     }
 
     /// <summary>
@@ -314,8 +369,8 @@ public class Renderer {
     /// </summary>
     public void RenderItemsView (PostProcessStack stack, Camera camera, IReadOnlyList<RenderData> items, int width, int height) {
         List<RenderData> backup = new(queue.Items);
-        bool rayTracing = Settings.RayTracing;
-        Settings.RayTracing = false;
+        RenderMode mode = Settings.Mode;
+        Settings.Mode = RenderMode.Raster;
 
         queue.Clear();
         shadowQueue.Clear();
@@ -336,7 +391,7 @@ public class Renderer {
                 shadowQueue.Add(backup[i]);
             }
             sceneItemCount = savedSceneItemCount;
-            Settings.RayTracing = rayTracing;
+            Settings.Mode = mode;
         }
     }
 
@@ -473,9 +528,7 @@ public class Renderer {
     public void DrawRenderInfo (RenderData info) {
         if (Camera is null || info.mesh is null || info.material is null) return;
 
-        BindMaterial(info.material);
-
-        Shader shader = info.material.shader;
+        Shader shader = BindMaterial(info.material);
         shader.SetMatrix4x4(uModel, info.model);
 
         info.mesh.Draw(info.indexOffset, info.indexCount, info.primitiveType);
@@ -529,8 +582,15 @@ public class Renderer {
 
     /// Applies material GL state, shader, per-pass uniforms and material textures.
     /// Shared by DrawRenderInfo and DrawInstancedRun.
-    public void BindMaterial (Material material) {
-        Shader shader = state.Bind(material);
+    public Shader BindMaterial (Material material) {
+        /// Ambient mode draws every lit surface with the stylized smooth-lighting program; the
+        /// material's own uniforms and textures are replayed onto it.
+        Shader? overrideShader = null;
+        if (Settings.Mode == RenderMode.Ambient && material.shader.isLit
+            && material.Pass is RenderPass.Opaque or RenderPass.Transparent)
+            overrideShader = AssetsEngine._sh_Ambient;
+
+        Shader shader = state.Bind(material, overrideShader);
 
         if (material.Pass == RenderPass.UI) {
             /// One matrix upload, and UI shaders can be shared with world materials — always apply
@@ -555,11 +615,13 @@ public class Renderer {
             gl.ActiveTexture(TextureUnit.Texture0);
         }
 
-        material.Apply();
+        if (overrideShader is null) material.Apply();
+        else material.ApplyTo(overrideShader);
 
         //int loc = GL.GetUniformLocation(shader._program, uEnvIntensity);
         //GL.GetUniform(shader._program, loc, out float v);
         //Log.log(material.Name, shader.Name, uEnvIntensity, v);
+        return shader;
     }
 
     public void SetSceneUniformsUnlit (Shader shader, Vector3 viewPos) {

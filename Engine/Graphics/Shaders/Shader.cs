@@ -236,6 +236,9 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uEmissive = "uEmissive";
     [JsonIgnore, Hide] public const string uAO = "uAO";
     [JsonIgnore, Hide] public const string uAOEnabled = "uAOEnabled";
+    [JsonIgnore, Hide] public const string uBloom = "uBloom";
+    [JsonIgnore, Hide] public const string uBloomEnabled = "uBloomEnabled";
+    [JsonIgnore, Hide] public const string uBloomIntensity = "uBloomIntensity";
     [JsonIgnore, Hide] public const string uTexture = "uTexture";
     [JsonIgnore, Hide] public const string uHasTexture = "uHasTexture";
     [JsonIgnore, Hide] public const string uSmoothness = "uSmoothness";

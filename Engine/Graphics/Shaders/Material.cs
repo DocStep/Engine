@@ -113,6 +113,24 @@ public class Material : IAsset<Material>, IOnLoaded {
     /// Per-draw hook for subclasses. Always runs, even when uniforms were skipped.
     public virtual void ApplyCustom () { }
 
+    /// <summary>
+    /// Applies this material's uniforms and textures to a replacement shader (the ambient render
+    /// mode draws every lit material through its own program). No caching: the target program is
+    /// shared between many materials, so each draw uploads its own values.
+    /// </summary>
+    public void ApplyTo (Shader target) {
+        foreach (var kv in uniforms) {
+            switch (kv.Value) {
+                case int i: target.SetInt(kv.Key, i); break;
+                case float f: target.SetFloat(kv.Key, f); break;
+                case Vector2 v2: target.SetVector2(kv.Key, v2); break;
+                case Vector3 v3: target.SetVector3(kv.Key, v3); break;
+                case Vector4 v4: target.SetVector4(kv.Key, v4); break;
+            }
+        }
+        foreach (var kv in textures) target.SetTexture(kv.Key, kv.Value);
+    }
+
 
     public void FillDefaults () {
         foreach (var kv in shader.Defaults) uniforms.TryAdd(kv.Key, kv.Value);

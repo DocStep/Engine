@@ -1,6 +1,18 @@
 namespace Engine.Graphics;
 
 /// <summary>
+/// Scene view renderer. <see cref="Raster"/> is the physically based forward renderer;
+/// <see cref="RayTraced"/> swaps the scene pass for the analytic tracer (Graphics tab ->
+/// Ray tracing); <see cref="Ambient"/> is the stylized smooth-lighting view — flat, soft,
+/// Minecraft-like lighting with no specular and no shadow maps.
+/// </summary>
+public enum RenderMode {
+    Raster,
+    RayTraced,
+    Ambient,
+}
+
+/// <summary>
 /// Runtime renderer quality knobs. Lives on <see cref="Renderer.Settings"/> and is drawn by the
 /// editor's Graphics tab. Every option here trades GPU cost for image quality, so the defaults
 /// are the fast path and the high-quality path is one click away.
@@ -34,13 +46,21 @@ public class RenderSettings {
     [InspectorName("FXAA")]
     public bool FXAA = true;
 
+    [InspectorName("Bloom")]
+    public bool Bloom = true;
+
+    [InspectorName("Bloom intensity")]
+    [Range(0f, 3f)]
+    [ChangeStep(0.1f)]
+    public float BloomIntensity = 0.7f;
+
     /// <summary>
-    /// Replaces the raster scene view with the analytic ray tracer. Meshes are approximated by
-    /// their primitive shape (sphere/box/cylinder/torus/plane), so this is a demo-quality mode,
-    /// not a BVH over the real triangles.
+    /// Scene renderer. Ray traced mode approximates meshes by their primitive shape
+    /// (sphere/box/cylinder/torus/plane), so it is demo quality, not a BVH over the real
+    /// triangles; ambient mode is the stylized smooth-lighting view.
     /// </summary>
-    [InspectorName("Ray tracing")]
-    public bool RayTracing = false;
+    [InspectorName("Render mode")]
+    public RenderMode Mode = RenderMode.Raster;
 
     [InspectorName("RT resolution")]
     [Range(0.25f, 1f)]
@@ -76,7 +96,15 @@ public class RenderSettings {
         if (Environment.GetEnvironmentVariable("ENGINE_NOPOINT") is "1") PointShadows = false;
         if (Environment.GetEnvironmentVariable("ENGINE_NOAO") is "1") SSAO = false;
         if (Environment.GetEnvironmentVariable("ENGINE_NOFXAA") is "1") FXAA = false;
-        if (Environment.GetEnvironmentVariable("ENGINE_RT") is "1") RayTracing = true;
+        if (Environment.GetEnvironmentVariable("ENGINE_NOBLOOM") is "1") Bloom = false;
+        if (float.TryParse(Environment.GetEnvironmentVariable("ENGINE_BLOOM_INTENSITY"), out float bloomIntensity))
+            BloomIntensity = Math.Clamp(bloomIntensity, 0f, 3f);
+        if (Environment.GetEnvironmentVariable("ENGINE_RT") is "1") Mode = RenderMode.RayTraced;
+        switch (Environment.GetEnvironmentVariable("ENGINE_RM")?.ToLowerInvariant()) {
+            case "raster": Mode = RenderMode.Raster; break;
+            case "rt" or "raytraced": Mode = RenderMode.RayTraced; break;
+            case "ambient": Mode = RenderMode.Ambient; break;
+        }
         if (float.TryParse(Environment.GetEnvironmentVariable("ENGINE_RT_SCALE"), out float rtScale)) RTScale = Math.Clamp(rtScale, 0.25f, 1f);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SCALE"), out int aoScale)) SsaoDownscale = Math.Clamp(aoScale, 1, 4);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SAMPLES"), out int aoSamples)) AOSamples = Math.Clamp(aoSamples, 4, 128);
