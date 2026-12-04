@@ -185,7 +185,7 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         /// Bloom: threshold + downsample, then two separable blur iterations. Emissive
         /// surfaces (core glow, lava, lamp bulbs) light up instead of reading as flat color.
         _sh_BloomPrefilter = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
-            "src/Shaders/PostProcessing/Bloom_Prefilter_Fragment.shader", "Bloom_Prefilter");
+            "src/Shaders/PostProcessing/Bloom_Prefilter_Fragment.shader", "Bloom_Prefilter", isLit: false);
         SaveBuiltin(_sh_BloomPrefilter, "src/Shaders/Bloom_Prefilter.shader");
         _mat_BloomPrefilter = new MaterialBloomPrefilter(_sh_BloomPrefilter) { Name = "Bloom_Prefilter", };
         /// Luminance above 1.0 glows: tonemapped-white UI and sunlit diffuse stay clean,
@@ -195,7 +195,7 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         SaveBuiltin(_mat_BloomPrefilter, "src/Materials/Bloom_Prefilter.mat");
 
         _sh_BloomBlur = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
-            "src/Shaders/PostProcessing/Bloom_Blur_Fragment.shader", "Bloom_Blur");
+            "src/Shaders/PostProcessing/Bloom_Blur_Fragment.shader", "Bloom_Blur", isLit: false);
         SaveBuiltin(_sh_BloomBlur, "src/Shaders/Bloom_Blur.shader");
         _mat_BloomBlurH = new MaterialBloomBlur(_sh_BloomBlur) { Name = "Bloom_Blur_H", direction = new Vector2(1f, 0f), };
         SaveBuiltin(_mat_BloomBlurH, "src/Materials/Bloom_Blur_H.mat");
