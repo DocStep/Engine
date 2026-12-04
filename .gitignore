@@ -443,5 +443,7 @@ imgui.ini
 ScratchInspect/
 
 # Scratch prompt dump
-prompt.md
-/Engine.cs
+prompt*.md
+
+# Agent worktrees
+.claude/worktrees/

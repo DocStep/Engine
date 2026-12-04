@@ -12,6 +12,8 @@ public class EngineInfoTab : IEditorTab {
     private static readonly string FpsGraphicId = "##FpsGraphic";
 
     private readonly PerformanceGraphSeries _fpsGraph = new(1000);
+    /// <summary>Gameplay tick frame time; same window as <see cref="_fpsGraph"/>.</summary>
+    private readonly PerformanceGraphSeries _gameGraph = new(1000);
     const long GBBytes = 1L << 30;
     const long MBBytes = 1L << 20;
     //const long KBBytes = 1L << 10;
@@ -56,6 +58,15 @@ public class EngineInfoTab : IEditorTab {
 
         _fpsGraph.Add(frameMs);
 
+        /// Gameplay ticks are the frames the game cap actually applies to; in the
+        /// editor the render rate can be much higher than this by design.
+        int gameFps = Time.GameFPS;
+        float gameFrameMs = gameFps > 0 ? 1000f/gameFps : 0f;
+        _gameGraph.Add(gameFrameMs);
+
+        double capFps = Engine.Engine.FPSMax;
+        float capFrameMs = capFps > 0d ? (float)(1000d/capFps) : 0f;
+
         // Calculate memory allocated specifically during this frame
         long totalBytes = GC.GetAllocatedBytesForCurrentThread();
         long allocatedThisFrame = 0;
@@ -89,6 +100,8 @@ public class EngineInfoTab : IEditorTab {
         uint fpsColor = fps >= 55f ? ImGui.GetColorU32(PerformanceGraphStyle.Fps) :
                         fps >= 30f ? ImGui.GetColorU32(new Vector4(0.95f, 0.72f, 0.28f, 1f)) :
                                      ImGui.GetColorU32(new Vector4(0.95f, 0.32f, 0.30f, 1f));
+        uint gameColor = ImGui.GetColorU32(PerformanceGraphStyle.Game);
+        uint capColor = ImGui.GetColorU32(PerformanceGraphStyle.Dim);
         uint gcColor = ImGui.GetColorU32(PerformanceGraphStyle.Gc);
 
         // Draw background bounding box
@@ -101,10 +114,16 @@ public class EngineInfoTab : IEditorTab {
 
         draw.AddText(origin + pad, fpsColor, $"{fps:0} FPS");
         draw.AddText(origin + new Vector2(75f, 10f), dim, $"{frameMs:0.0} ms");
+        if (0 < gameFps)
+            draw.AddText(origin + new Vector2(150f, 10f), gameColor, $"Game {gameFps} FPS · {gameFrameMs:0.0} ms");
+        if (0f < capFrameMs)
+            draw.AddText(origin + new Vector2(150f, 22f), dim, $"cap {capFps:0} FPS");
 
         float maxFrameMs = 33.3f;
         int fpsSampleCount = _fpsGraph.Count;
-        maxFrameMs = _fpsGraph.Max(maxFrameMs);
+        maxFrameMs = MathF.Max(_fpsGraph.Max(maxFrameMs), _gameGraph.Max(maxFrameMs));
+        /// Keep the cap line on-screen when the cap is lower than the current worst frame.
+        if (0f < capFrameMs) maxFrameMs = MathF.Max(maxFrameMs, capFrameMs);
         maxFrameMs = MathF.Ceiling(maxFrameMs / 10f) * 10f;
 
         // Grid lines for FPS
@@ -124,6 +143,35 @@ public class EngineInfoTab : IEditorTab {
                 prev = current;
             }
         }
+
+        /// Gameplay tick time — flat at the cap while the render line runs higher.
+        if (1 < fpsSampleCount) {
+            bool hasPrev = false;
+            Vector2 prev = Vector2.Zero;
+            for (int i = 0; i < fpsSampleCount; i++) {
+                float sample = _gameGraph.Get(i);
+                if (sample <= 0f) {
+                    hasPrev = false;
+                    continue;
+                }
+                float normalized = Math.Clamp(sample / maxFrameMs, 0f, 1f);
+                float x = fpsGraphMin.X + (fpsGraphMax.X - fpsGraphMin.X) * i / (fpsSampleCount - 1);
+                float y = fpsGraphMax.Y - (fpsGraphMax.Y - fpsGraphMin.Y) * normalized;
+                Vector2 current = new Vector2(x, y);
+                if (hasPrev) draw.AddLine(prev, current, gameColor, 1f);
+                prev = current;
+                hasPrev = true;
+            }
+        }
+
+        /// Dashed line where the cap sits on the frame-time axis.
+        if (0f < capFrameMs && capFrameMs <= maxFrameMs) {
+            float capNormalized = capFrameMs / maxFrameMs;
+            float capY = fpsGraphMax.Y - (fpsGraphMax.Y - fpsGraphMin.Y) * capNormalized;
+            for (float x = fpsGraphMin.X; x < fpsGraphMax.X; x += 8f)
+                draw.AddLine(new Vector2(x, capY), new Vector2(MathF.Min(x + 4f, fpsGraphMax.X), capY), capColor);
+        }
+
         draw.AddText(new Vector2(fpsGraphMax.X - 54f, fpsGraphMin.Y - 26f), dim, $"{maxFrameMs:0} ms");
 
         /// Graph 2: GC

@@ -85,7 +85,10 @@ public class GizmoSelected : IDisposable {
         Vector3 camPos = invView.Translation;
         Vector3 _objPos = tr_obj.Position;
         Quaternion _objRot = tr_obj.Rotation;
-        float _dist = Vector3.Distance(camPos, _objPos);
+        /// View-space depth keeps the gizmo a constant size on screen. Euclidean
+        /// distance also grows toward the screen edges at equal depth, which used to
+        /// make the handle larger there than in the centre.
+        float _dist = ViewDistance(_objPos);
         float half = 0.5f*_squareSize;
 
         if (Inputs.Actions[Inputs.GizmoLocal].pressedDown) {
@@ -345,11 +348,8 @@ public class GizmoSelected : IDisposable {
         if (go_selected is null) return;
 
         Transform tr_obj = go_selected.Transform;
-        Matrix4x4.Invert(Renderer.Instance.m4x4_View, out Matrix4x4 invView);
-        Vector3 camPos = invView.Translation;
         Vector3 _objPos = tr_obj.Position;
-        Vector3 _objRot = tr_obj.LocalEuler;
-        float _dist = Vector3.Distance(camPos, _objPos);
+        float _dist = ViewDistance(_objPos);
         bool isColorSelected;
 
         GL.Disable(EnableCap.CullFace);
@@ -628,6 +628,16 @@ public class GizmoSelected : IDisposable {
         _ => new Vector3(value.X, value.Y, component),
     };
 
+    /// <summary>
+    /// Camera-space depth of a world point (+Z = in front in this left-handed setup).
+    /// Scaling by depth instead of euclidean camera distance keeps the gizmo the same
+    /// size everywhere on screen; the old distance-based scale made it grow at the edges.
+    /// </summary>
+    private static float ViewDistance (Vector3 position) {
+        float depth = Vector3.Transform(position, Renderer.Instance.m4x4_View).Z;
+        return MathF.Max(MathF.Abs(depth), 0.05f);
+    }
+
     private void DrawOutline () {
         if (Renderer.Instance.Camera is null) return;
         if (go_selected is null) return;
@@ -689,8 +699,8 @@ public class GizmoSelected : IDisposable {
             GL.StencilMask(0x00);
             GL.StencilFunc(StencilFunction.Notequal, 1, 0xFF);
 
-            Matrix4x4.Invert(Renderer.Instance.m4x4_View, out Matrix4x4 invView);
-            float dist = Vector3.Distance(invView.Translation, renderData.model.Translation);
+            /// Outline thickness follows view depth so it stays even across the screen
+            float dist = ViewDistance(renderData.model.Translation);
 
             //Matrix4x4.Decompose(renderInfo.model, out _, out Quaternion rotation, out Vector3 position);
             //Matrix4x4 outlineModel = Matrix4x4.CreateFromQuaternion(rotation)*Matrix4x4.CreateTranslation(position);

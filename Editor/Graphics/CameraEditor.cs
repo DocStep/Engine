@@ -1,4 +1,5 @@
-﻿using Engine.Graphics;
+﻿using System.Globalization;
+using Engine.Graphics;
 using Engine.Input;
 using static Engine.Input.Inputs;
 
@@ -9,8 +10,38 @@ public sealed class CameraEditor : Camera {
     public CameraEditor () : base() {
         Instance = this;
         SetTransformDefault();
+        ApplyCameraOverride();
 
         Engine.Engine.Instance.de_UpdateAlways += Update;
+    }
+
+    /// <summary>
+    /// Unattended visual tests frame the scene with ENGINE_CAM="x,y,z;tx,ty,tz".
+    /// Ignored when unset or malformed, so normal editor use is unaffected.
+    /// </summary>
+    private void ApplyCameraOverride () {
+        string? value = Environment.GetEnvironmentVariable("ENGINE_CAM");
+        if (string.IsNullOrWhiteSpace(value)) return;
+
+        string[] parts = value.Split(';');
+        if (parts.Length < 2) return;
+        if (!TryParseVector(parts[0], out Vector3 pos) || !TryParseVector(parts[1], out Vector3 target)) return;
+
+        _cameraPos = pos;
+        _cameraOrbitCenterPos = target;
+        SetTransformDefault();
+        Log.log($"editor camera override {pos:F2} -> {target:F2}");
+    }
+
+    private static bool TryParseVector (string text, out Vector3 vector) {
+        vector = Vector3.Zero;
+        string[] values = text.Split(',');
+        if (values.Length < 3) return false;
+        if (!float.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float x)) return false;
+        if (!float.TryParse(values[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float y)) return false;
+        if (!float.TryParse(values[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float z)) return false;
+        vector = new Vector3(x, y, z);
+        return true;
     }
 
     [Hide] new public GameObject gameObject {
@@ -116,6 +147,12 @@ public sealed class CameraEditor : Camera {
 
     public void Update () {
         if (SceneManager.ActiveScene is null) return;
+
+        /// While the game runs, it owns the pointer and the movement keys. The editor
+        /// camera must not rotate, fly or re-show the pointer — its idle branch calls
+        /// MouseShow, which would release the game's mouse lock whenever the scene
+        /// view happened to be hovered.
+        if (Engine.Engine.Instance.EngineState == EngineStates.Ready) return;
 
         float baseSpeed = Inputs.Actions[Shift].pressed ? _cameraSpeedShift : _cameraSpeed;
         Vector3 cameraPosDelta = Vector3.Zero;

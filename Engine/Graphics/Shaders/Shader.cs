@@ -7,6 +7,11 @@ namespace Engine.Graphics;
 
 
 public class Shader : IAsset<Shader> {
+    /// <summary>
+    /// The ctor scene files deserialize into. With more than one constructor Newtonsoft needs
+    /// this marker to pick the asset-path one instead of failing the whole scene load.
+    /// </summary>
+    [JsonConstructor]
     public Shader (string vertexSourcePath, string fragmentSourcePath, string name = "unnamed", bool isLit = true) {
         GL = Renderer.GL;
         Name = name;
@@ -18,9 +23,21 @@ public class Shader : IAsset<Shader> {
         Compile();
     }
 
-    public void Compile () {
-        string vertexSource = Assets.LoadText(VertexSourcePath);
-        string fragmentSource = Assets.LoadText(FragmentSourcePath);
+    /// <summary>
+    /// Builds a shader straight from GLSL source. Used by engine-owned effects whose source is
+    /// embedded (the ray tracer) so the effect works in any project without shipping asset files.
+    /// </summary>
+    public Shader (string vertexSource, string fragmentSource, string name, bool isLit, bool fromSource) {
+        GL = Renderer.GL;
+        Name = name;
+        this.isLit = isLit;
+        VertexSourcePath = FragmentSourcePath = string.Empty;
+        Compile(vertexSource, fragmentSource);
+    }
+
+    public void Compile () => Compile(Assets.LoadText(VertexSourcePath), Assets.LoadText(FragmentSourcePath));
+
+    private void Compile (string vertexSource, string fragmentSource) {
 
         uint vertex = CompileShader(ShaderType.VertexShader, vertexSource);
         uint fragment = CompileShader(ShaderType.FragmentShader, fragmentSource);
@@ -133,7 +150,7 @@ public class Shader : IAsset<Shader> {
         uSHAr, uSHAg, uSHAb, uSHBr, uSHBg, uSHBb, uSHC,
 
         uSunShadow, uPointShadowSlot, uPointShadowMap,
-        uShadowMap, uLightSpace, uShadowTexelWorld, uShadowBias, uShadowNormalOffset,
+        uShadowMap, uLightSpace, uShadowTexelWorld, uShadowTexel, uShadowBias, uShadowNormalOffset,
         uShadowAmbientSpecular, uShadowAmbientDiffuse,
 
         uExposure,
@@ -199,6 +216,7 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uShadowMap = "uShadowMap";
     [JsonIgnore, Hide] public const string uLightSpace = "uLightSpace";
     [JsonIgnore, Hide] public const string uShadowTexelWorld = "uShadowTexelWorld";
+    [JsonIgnore, Hide] public const string uShadowTexel = "uShadowTexel";
     [JsonIgnore, Hide] public const string uShadowSoftness = "uShadowSoftness";
     [JsonIgnore, Hide] public const string uShadowBias = "uShadowBias";
     [JsonIgnore, Hide] public const string uShadowNormalOffset = "uShadowNormalOffset";
@@ -215,6 +233,9 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uSHC = "uSHC";
 
     [JsonIgnore, Hide] public const string uColor = "uColor";
+    [JsonIgnore, Hide] public const string uEmissive = "uEmissive";
+    [JsonIgnore, Hide] public const string uAO = "uAO";
+    [JsonIgnore, Hide] public const string uAOEnabled = "uAOEnabled";
     [JsonIgnore, Hide] public const string uTexture = "uTexture";
     [JsonIgnore, Hide] public const string uHasTexture = "uHasTexture";
     [JsonIgnore, Hide] public const string uSmoothness = "uSmoothness";
@@ -260,10 +281,9 @@ public class Shader : IAsset<Shader> {
 
         foreach (UniformInfo info in ActiveUniforms.Values) {
             if (ReservedGlobalUniforms.Contains(info.Name)) continue;
-            if (info.Size != 1) {
-                Log.log($"Shader '{Name}': array uniform '{info.Name}' is not supported", LogType.warning);
-                continue;
-            }
+            /// Array uniforms are uploaded explicitly (see Set*Array); they have no source-level
+            /// default to capture, and warning here only made every shader with arrays noisy.
+            if (info.Size != 1) continue;
 
             if (shaderDefaults.TryGetValue(info.Name, out object? shaderValue))
                 Defaults[info.Name] = shaderValue;
@@ -410,6 +430,12 @@ public class Shader : IAsset<Shader> {
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetFloatArray)} {err}", LogType.warning);
     }
 
+    public void SetIntArray (string name, int[] values, int count) {
+        if (count <= 0) return;
+        int location = GetLocation(name);
+        GL.Uniform1(location, (uint)count, values);
+    }
+
     public void SetVector2 (string name, float x, float y) {
         int location = GetLocation(name);
         GL.Uniform2(location, x, y);
@@ -495,6 +521,16 @@ public class Shader : IAsset<Shader> {
 
         //var err = GL.GetError();
         //if (err != GLEnum.NoError) Log.log($"GL error {nameof(SetMatrix4x4)} {err}", LogType.warning);
+    }
+
+    public void SetMatrix4Array (string name, Matrix4x4[] values, int count) {
+        if (count <= 0) return;
+        int location = GetLocation(name);
+        unsafe {
+            fixed (Matrix4x4* first = values) {
+                GL.UniformMatrix4(location, (uint)count, false, (float*)first);
+            }
+        }
     }
 
     public void SetTexture (string name, Texture texture) {

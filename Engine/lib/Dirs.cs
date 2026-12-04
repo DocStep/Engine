@@ -59,9 +59,13 @@ public static class Dirs {
                     return directory.FullName;
                 // Game projects keep both source assets and persistent data at
                 // their root. This also works for projects whose csproj is not
-                // named Game.csproj.
+                // named Game.csproj. Require a project/solution file as well:
+                // build output folders also end up with a copied `src` and a
+                // runtime-created `Data`, and treating those as the project root
+                // made the editor read (and tests write) stale copies under bin/.
                 if (Directory.Exists(System.IO.Path.Combine(directory.FullName, "src"))
-                    && Directory.Exists(System.IO.Path.Combine(directory.FullName, "Data")))
+                    && Directory.Exists(System.IO.Path.Combine(directory.FullName, "Data"))
+                    && HasProjectMarker(directory.FullName))
                     return directory.FullName;
                 string gameProject = System.IO.Path.Combine(directory.FullName, "Game", "Game.csproj");
                 if (File.Exists(gameProject))
@@ -70,6 +74,17 @@ public static class Dirs {
         }
 
         return Root;
+    }
+
+    private static bool HasProjectMarker (string directory) {
+        try {
+            return Directory.GetFiles(directory, "*.csproj").Length > 0
+                || Directory.GetFiles(directory, "*.slnx").Length > 0
+                || Directory.GetFiles(directory, "*.sln").Length > 0;
+        }
+        catch (Exception) {
+            return false;
+        }
     }
 
     /// Ensures all known directories exist on disk

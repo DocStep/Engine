@@ -31,6 +31,34 @@ public class PostProcessStack : IDisposable {
 
     [Hide] uint _outputFbo, _outputColor, _outputDepth;
 
+    /// <summary>Half/quarter-res AO targets; reused ping targets stay full-res for the effect chain</summary>
+    [Hide] uint[] _aoFbo = new uint[2];
+    [Hide] uint[] _aoColor = new uint[2];
+    [Hide] int _aoWidth, _aoHeight;
+    [Hide] int _aoScale;
+    [Hide] public int AOScale => _aoScale;
+
+    /// <summary>
+    /// Blurred AO, consumed by the tonemap shader (which multiplies it into the scene color)
+    /// instead of a separate full-resolution composite pass.
+    /// </summary>
+    [Hide] public uint AOTexture => _aoResult;
+    [Hide] uint _aoResult = 0;
+
+    /// <summary>
+    /// Editor views draw gizmos and text into the output target after post, so they need the
+    /// scene depth copied over and a scrubbed alpha channel. Game views skip both — that is a
+    /// full-resolution depth+stencil blit and a full-screen clear per frame.
+    /// </summary>
+    public bool OverlayComposite = false;
+
+    /// <summary>
+    /// Game views tonemap straight into the backbuffer instead of an intermediate LDR target,
+    /// removing a full-resolution blit. Editor views need the texture for ImGui, so they keep
+    /// the extra target.
+    /// </summary>
+    public bool PresentDirect = false;
+
     [Hide] public uint SceneColorTexture { get; private set; }
     [Hide] public uint SceneFbo => _sceneFbo;
     [Hide] public uint OutputTexture => _outputColor;
@@ -45,34 +73,55 @@ public class PostProcessStack : IDisposable {
         }
     }
 
-    public void RunAO (PostProcessPass ssao, PostProcessPass blur, PostProcessPass apply) {
-        if (!Enabled) return;
+    public void RunAO (PostProcessPass ssao, PostProcessPass blur, int scale = 1) {
+        if (!Enabled) {
+            _aoResult = 0;
+            return;
+        }
         GL gl = Renderer.GL;
 
-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _pingFbo[0]);
-        SetDrawBuffer(_pingFbo[0]);
-        PrepareFullscreenPass();
+        scale = Math.Clamp(scale, 1, 4);
+        EnsureAOTargets(scale);
+
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _aoFbo[0]);
+        SetDrawBuffer(_aoFbo[0]);
+        PrepareFullscreenPass(_aoWidth, _aoHeight);
         ssao.Apply(_sceneColor, _sceneDepth);
 
-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _pingFbo[1]);
-        SetDrawBuffer(_pingFbo[1]);
-        PrepareFullscreenPass();
-        blur.Apply(_pingColor[0], _sceneDepth);
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _aoFbo[1]);
+        SetDrawBuffer(_aoFbo[1]);
+        PrepareFullscreenPass(_aoWidth, _aoHeight);
+        blur.Apply(_aoColor[0], _sceneDepth);
 
-        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
-        gl.DrawBuffer(GLEnum.ColorAttachment0);
-        gl.Disable(EnableCap.DepthTest);
-        gl.DepthMask(false);
-        gl.Disable(EnableCap.CullFace);
-        gl.Enable(EnableCap.Blend);
-        gl.BlendFuncSeparate(BlendingFactor.DstColor, BlendingFactor.Zero,
-            BlendingFactor.Zero, BlendingFactor.One);
-        apply.Apply(_pingColor[1], _sceneDepth);
-        gl.Disable(EnableCap.Blend);
+        /// The tonemap pass multiplies this in; the old full-res composite pass is gone.
+        _aoResult = _aoColor[1];
     }
 
-    public void Run () => Run(_outputFbo);
-    private void Run (uint finalTargetFbo) {
+    /// <summary>Views that never run AO (ray tracing) drop the previous result so tonemap skips it.</summary>
+    public void ClearAO () => _aoResult = 0;
+
+    /// <summary>AO targets are sized by the AO scale, independent of the effect-chain ping targets.</summary>
+    void EnsureAOTargets (int scale) {
+        int w = Math.Max(1, _width/scale);
+        int h = Math.Max(1, _height/scale);
+        if (_aoFbo[0] != 0 && scale == _aoScale && w == _aoWidth && h == _aoHeight) return;
+
+        for (int i = 0; i < 2; i++) {
+            DeleteFramebuffer(_aoFbo[i]);
+            DeleteTexture(_aoColor[i]);
+            _aoFbo[i] = 0;
+            _aoColor[i] = 0;
+        }
+
+        _aoScale = scale;
+        _aoWidth = w;
+        _aoHeight = h;
+        _aoFbo[0] = CreateAOColorFbo(w, h, out _aoColor[0]);
+        _aoFbo[1] = CreateAOColorFbo(w, h, out _aoColor[1]);
+    }
+
+    public void Run () => Run(PresentDirect ? 0u : _outputFbo, PresentDirect);
+    private void Run (uint finalTargetFbo, bool direct) {
         Renderer.GL.Disable(EnableCap.DepthTest);
         BuildChain();
 
@@ -97,8 +146,10 @@ public class PostProcessStack : IDisposable {
             if (!isLast) currentInput = _pingColor[ping];
         }
 
-        CopySceneDepth(finalTargetFbo);
-        ForceOpaqueAlpha(finalTargetFbo);
+        if (OverlayComposite && !direct) {
+            CopySceneDepth(finalTargetFbo);
+            ForceOpaqueAlpha(finalTargetFbo);
+        }
         Renderer.GL.DepthMask(true);
     }
 
@@ -179,6 +230,33 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
         return fbo;
     }
+    /// AO is a single scalar, so reduced-resolution AO targets are R8 — a quarter of the
+    /// bandwidth of the HDR color targets they used to share.
+    uint CreateAOColorFbo (int width, int height, out uint colorTex) {
+        uint fbo = Renderer.GL.GenFramebuffer();
+        Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, fbo);
+
+        colorTex = Renderer.GL.GenTexture();
+        Renderer.GL.BindTexture(TextureTarget.Texture2D, colorTex);
+        unsafe {
+            Renderer.GL.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.R8,
+                (uint)width, (uint)height, 0, PixelFormat.Red, PixelType.UnsignedByte, null);
+        }
+        Renderer.GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
+        Renderer.GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Linear);
+        Renderer.GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)GLEnum.ClampToEdge);
+        Renderer.GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)GLEnum.ClampToEdge);
+        Renderer.GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+            TextureTarget.Texture2D, colorTex, 0);
+        Renderer.GL.DrawBuffer(GLEnum.ColorAttachment0);
+
+        if (Renderer.GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) != GLEnum.FramebufferComplete)
+            Log.log("PostProcess AO FBO incomplete");
+
+        Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        return fbo;
+    }
+
     /// View-space normals, written by the geometry pass into ColorAttachment1
     void AttachNormal (uint fbo, int w, int h) {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, fbo);
@@ -204,10 +282,14 @@ public class PostProcessStack : IDisposable {
     }
 
     /// Call before drawing the scene
+    /// <summary>Scene pass writes view-space normals into ColorAttachment1 only while AO needs them.</summary>
+    public bool UseNormals = true;
+
     public void BeginScene () {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
         //SetDrawBuffer(_sceneFbo);
-        SetSceneDrawBuffers();
+        if (UseNormals) SetSceneDrawBuffers();
+        else SetDrawBuffer(_sceneFbo);
         /// Own size, not the renderer's — a secondary stack (editor game view) may be smaller
         Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
         Renderer.GL.ColorMask(true, true, true, true);
@@ -259,7 +341,14 @@ public class PostProcessStack : IDisposable {
         ///Renderer.GL.ClearColor(Constants.clearColor.X, Constants.clearColor.Y, Constants.clearColor.Z, 1f);
     }
 
-    void PrepareFullscreenPass () {
+    void PrepareFullscreenPass () => PrepareFullscreenPass(_width, _height);
+
+    /// <summary>Pixel size of the target bound by the most recent fullscreen pass</summary>
+    public Vector2 PassSize { get; private set; }
+
+    /// Every fullscreen pass writes every pixel of its target, so no clear is needed here —
+    /// the old per-pass clear was a full-screen 16F write per post step.
+    void PrepareFullscreenPass (int width, int height) {
         Renderer.GL.Disable(EnableCap.ScissorTest);
         Renderer.GL.Disable(EnableCap.Blend);
         Renderer.GL.Disable(EnableCap.StencilTest);
@@ -267,8 +356,8 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.Disable(EnableCap.DepthTest);
         Renderer.GL.ColorMask(true, true, true, true);
         Renderer.GL.DepthMask(false);
-        Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
-        Renderer.GL.Clear((uint)ClearBufferMask.ColorBufferBit);
+        Renderer.GL.Viewport(0, 0, (uint)width, (uint)height);
+        PassSize = new Vector2(width, height);
     }
 
     void CopySceneColor (uint targetFbo) {
@@ -329,6 +418,15 @@ public class PostProcessStack : IDisposable {
             _pingFbo[i] = 0;
             _pingColor[i] = 0;
         }
+
+        for (int i = 0; i < 2; i++) {
+            DeleteFramebuffer(_aoFbo[i]);
+            DeleteTexture(_aoColor[i]);
+            _aoFbo[i] = 0;
+            _aoColor[i] = 0;
+        }
+        _aoScale = 0;
+        _aoResult = 0;
 
         DeleteFramebuffer(_outputFbo);
         DeleteTexture(_outputColor);

@@ -23,6 +23,10 @@ public class HierarchyTab : IEditorTab {
 
 
     public void Draw () {
+        /// Tighter gutters so the object list isn't padded away from the panel edges.
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(6f, 6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.IndentSpacing, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(4f, ImGui.GetStyle().FramePadding.Y));
         ImGui.Begin(Name);
 
         EditorUI.DrawTabContext(this);
@@ -53,6 +57,7 @@ public class HierarchyTab : IEditorTab {
         }
 
         ImGui.End();
+        ImGui.PopStyleVar(3);
     }
 
     private void ApplyPendingMutations () {
@@ -97,18 +102,21 @@ public class HierarchyTab : IEditorTab {
             ImGui.EndDragDropTarget();
         }
 
+        EditorUI.PushPopupStyle();
         if (ImGui.BeginPopupContextItem("##HierarchyEmptyContext")) {
             DrawAddGameObjectMenu();
             ImGui.EndPopup();
         }
+        EditorUI.PopPopupStyle();
     }
     private void DrawHierarchyNode (GameObject go) {
         ImGui.PushID(go.GetHashCode());
 
+        /// Every row keeps its unfold triangle, like Unity; a childless object just opens
+        /// to nothing. Leaf rows without the arrow made the list look ragged.
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
-
         if (go.Transform.Children.Count == 0)
-            flags |= ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen;
+            flags |= ImGuiTreeNodeFlags.NoTreePushOnOpen;
 
         GameObject? go_selected = Gizmos._gizmo_Selected.go_selected;
         if (go_selected == go) flags |= ImGuiTreeNodeFlags.Selected;
@@ -149,6 +157,7 @@ public class HierarchyTab : IEditorTab {
         DrawDropIndicator(itemMin, itemMax, hovered);
 
         /// must come right after the tree node, it attaches to the last item
+        EditorUI.PushPopupStyle();
         if (ImGui.BeginPopupContextItem("##NodeContext")) {
             /// RMB also selects, like Unity
             Gizmos._gizmo_Selected.UpdateSelected(go);
@@ -157,6 +166,7 @@ public class HierarchyTab : IEditorTab {
 
             ImGui.EndPopup();
         }
+        EditorUI.PopPopupStyle();
 
         if (open && 0 < go.Transform.Children.Count) {
             for (int c = 0; c < go.Transform.Children.Count; c++) DrawHierarchyNode(go.Transform.Children[c].gameObject);
@@ -275,11 +285,16 @@ public class HierarchyTab : IEditorTab {
     }
 
     public static void DrawAddGameObjectContext () {
-        if (!ImGui.BeginPopupContextWindow("##HierarchyContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems))
+        EditorUI.PushPopupStyle();
+        if (!ImGui.BeginPopupContextWindow("##HierarchyContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) {
+            EditorUI.PopPopupStyle();
             return;
+        }
+        EditorUI.AutoClosePopup();
 
         DrawAddGameObjectMenu();
         ImGui.EndPopup();
+        EditorUI.PopPopupStyle();
     }
 
     private static void DrawAddGameObjectMenu () {

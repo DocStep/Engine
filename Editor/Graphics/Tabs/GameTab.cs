@@ -1,5 +1,6 @@
 using ImGuiNET;
 using Engine.Graphics;
+using Engine.Input;
 
 namespace Editor.Graphics;
 
@@ -79,6 +80,11 @@ public class GameTab : IEditorTab {
 
             if (_renderedSize.X >= 1f && _renderedSize.Y >= 1f) {
                 ImGui.Image((IntPtr)renderer.GameViewTexture, imageSize, new Vector2(0, 1), new Vector2(1, 0));
+                /// Escape releases the pointer in the editor (Unity-style). Clicking the game
+                /// view gives it back, which is also what unfocuses the editor panels.
+                if (ImGui.IsItemClicked() && Inputs.isMouseVisible
+                    && Engine.Engine.Instance.EngineState == EngineStates.Ready)
+                    Inputs.MouseHide();
             } else {
                 ImGui.GetWindowDrawList().AddRectFilled(cursor + offset, cursor + offset + imageSize,
                     ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1)));

@@ -84,7 +84,8 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     /// inspector row layout — Unity-style margin instead of an ImGui table
     private const float labelRatio = 0.5f;
     private const float minLabelWidth = 100f;
-    private const float toolbarHeight = 20f;
+    /// Recalculated each frame from the interface font so a large font is not clipped.
+    private float _toolbarHeight = 24f;
 
 
     private Vector2 sceneAvail = new Vector2(1280, 720);
@@ -113,13 +114,138 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         /// Font atlas rebuilds must happen between frames, never inside one
         ApplyPendingFont();
+        EnsureResizeBackendFlags();
+
+        /// Queued pointer events must be submitted before the ImGui frame starts.
+        UpdateMouseWrapping();
 
         ImGUI.Update((float)Time.unscaledDeltaTime);
         HandleEditorShortcuts();
 
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
-        //isUIClick = wantCapture;
+
+        /// Editor and game share the same input streams. A visible pointer means the
+        /// editor owns it (Esc released it, or the game never grabbed it): neutralize
+        /// gameplay input so hovering, clicking and typing never move the player.
+        /// While paused the scene view stays live for the editor camera.
+        Inputs.isGameplayBlocked = Engine.Engine.Instance.IsEditor
+            && Inputs.isMouseVisible
+            && (Engine.Engine.Instance.EngineState == EngineStates.Ready || !isSceneUIHovered);
+    }
+
+    /// <summary>Accumulated virtual pointer offset while a drag has been wrapped around an edge.</summary>
+    private static Vector2 _dragWarpOffset;
+    /// <summary>Snapshot of the popup owner's rect (the toolbar button that opened it).</summary>
+    private static Vector2 _popupOwnerMin = new Vector2(-1f);
+    private static Vector2 _popupOwnerMax = new Vector2(-1f);
+    private static string? _popupOwnerId;
+
+    /// <summary>
+    /// Wraps the pointer when a drag reaches a screen edge. ImGui's drag controls move a
+    /// value by the mouse delta, so without this every long slider had to be dragged in
+    /// several screen-widths. The real pointer is teleported to the opposite edge (with
+    /// <see cref="WindowInput.TeleportMouse"/> compensating the delta) and an offset keeps
+    /// ImGui's virtual pointer continuous, so the value never jumps.
+    /// </summary>
+    private static void UpdateMouseWrapping () {
+        ImGuiIOPtr io = ImGui.GetIO();
+        /// A locked pointer (Raw mode) belongs to the scene view: its position is
+        /// meaningless for screen edges, and teleporting it fights the camera. Only
+        /// wrap while the OS pointer is free.
+        if (!Inputs.isMouseVisible) {
+            _dragWarpOffset = Vector2.Zero;
+            return;
+        }
+        bool dragging = io.MouseDown[0] && ImGui.IsAnyItemActive();
+        if (!dragging || Windows.Input is null || Windows.Input.Mice.Count == 0) {
+            _dragWarpOffset = Vector2.Zero;
+            return;
+        }
+
+        /// Resizing a window or moving a splitter is a legitimate drag-to-the-edge gesture,
+        /// and text selection follows the absolute pointer — neither should wrap.
+        ImGuiMouseCursor cursor = ImGui.GetMouseCursor();
+        if (io.WantTextInput
+            || cursor is ImGuiMouseCursor.ResizeEW or ImGuiMouseCursor.ResizeNS or ImGuiMouseCursor.ResizeAll
+            or ImGuiMouseCursor.ResizeNESW or ImGuiMouseCursor.ResizeNWSE)
+            return;
+
+        Vector2 display = io.DisplaySize;
+        if (display.X < 2f || display.Y < 2f) return;
+
+        Vector2 real = Windows.Input.Mice[0].Position;
+        Vector2 virtualPos = real + _dragWarpOffset;
+
+        /// The real pointer is what physically hits the screen edge; the virtual one keeps
+        /// travelling past it while the offset absorbs the teleports. The teleport target
+        /// must clear the opposite trigger threshold by a pixel, or the next frame would
+        /// immediately wrap again.
+        Vector2 warped = real;
+        bool shouldWarp = false;
+
+        if (real.X <= 1f) {
+            warped.X = display.X - 3f;
+            shouldWarp = true;
+        } else if (display.X - 2f <= real.X) {
+            warped.X = 2f;
+            shouldWarp = true;
+        }
+        if (real.Y <= 1f) {
+            warped.Y = display.Y - 3f;
+            shouldWarp = true;
+        } else if (display.Y - 2f <= real.Y) {
+            warped.Y = 2f;
+            shouldWarp = true;
+        }
+
+        if (shouldWarp) {
+            /// Keep the virtual pointer where it was; send the real one to the far edge.
+            WindowInput.TeleportMouse(warped);
+            _dragWarpOffset = virtualPos - warped;
+        }
+
+        /// Overrides the controller's absolute assignment inside ImGui.NewFrame.
+        io.AddMousePosEvent(virtualPos.X, virtualPos.Y);
+    }
+
+    /// <summary>
+    /// ImGui requires the backend to claim cursor support for window resizing from edges.
+    /// Silk's controller never sets the flag, so ImGui's sanity check force-disables
+    /// <c>ConfigWindowsResizeFromEdges</c> on first frame, leaving only the bottom-right
+    /// grip. The flag only gates cursor feedback, which <see cref="ApplyMouseCursor"/>
+    /// provides, so claim it and make sure edge/corner resizing stays enabled.
+    /// </summary>
+    private static void EnsureResizeBackendFlags () {
+        ImGuiIOPtr io = ImGui.GetIO();
+        io.BackendFlags |= ImGuiBackendFlags.HasMouseCursors;
+        io.ConfigWindowsResizeFromEdges = true;
+    }
+
+    /// <summary>Last shape handed to the OS pointer, so it is only touched on change.</summary>
+    private static Silk.NET.Input.StandardCursor _mouseCursorShape = Silk.NET.Input.StandardCursor.Arrow;
+
+    /// <summary>Maps ImGui's requested pointer onto the OS cursor (edge/corner feedback).</summary>
+    private static void ApplyMouseCursor () {
+        Silk.NET.Input.StandardCursor wanted = ImGui.GetMouseCursor() switch {
+            ImGuiMouseCursor.TextInput => Silk.NET.Input.StandardCursor.IBeam,
+            ImGuiMouseCursor.ResizeNS => Silk.NET.Input.StandardCursor.VResize,
+            ImGuiMouseCursor.ResizeEW => Silk.NET.Input.StandardCursor.HResize,
+            ImGuiMouseCursor.ResizeNESW => Silk.NET.Input.StandardCursor.NeswResize,
+            ImGuiMouseCursor.ResizeNWSE => Silk.NET.Input.StandardCursor.NwseResize,
+            ImGuiMouseCursor.ResizeAll => Silk.NET.Input.StandardCursor.ResizeAll,
+            ImGuiMouseCursor.Hand => Silk.NET.Input.StandardCursor.Hand,
+            ImGuiMouseCursor.NotAllowed => Silk.NET.Input.StandardCursor.NotAllowed,
+            _ => Silk.NET.Input.StandardCursor.Arrow,
+        };
+        if (wanted == _mouseCursorShape) return;
+        _mouseCursorShape = wanted;
+
+        if (Windows.Input is null || Windows.Input.Mice.Count == 0) return;
+
+        Silk.NET.Input.ICursor cursor = Windows.Input.Mice[0].Cursor;
+        cursor.Type = Silk.NET.Input.CursorType.Standard;
+        cursor.StandardCursor = wanted;
     }
 
     public void Draw () {
@@ -129,6 +255,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         _nodeBudget = maxNodesPerFrame;
         _budgetWarned = false;
         _visiting.Clear();
+
+        /// The toolbar is sized by the buttons it holds, which are sized by the font.
+        _toolbarHeight = MathF.Ceiling(ImGui.GetFrameHeight()) + 2f;
 
         /// Switch to the real backbuffer for ImGui — dockspace, panels, and the Scene image itself
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
@@ -149,6 +278,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// would only reach the first window submitted afterwards.
         EditorTabs.Draw(dockspaceId);
 
+        /// ImGui resolves the wanted pointer only after all widgets are submitted.
+        ApplyMouseCursor();
+
         //ImGui.ShowMetricsWindow();
 
         ImGUI.Render();
@@ -168,10 +300,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGuiViewportPtr viewport = ImGui.GetMainViewport();
 
         ImGui.SetNextWindowPos(viewport.Pos);
-        ImGui.SetNextWindowSize(new Vector2(viewport.Size.X, toolbarHeight));
+        ImGui.SetNextWindowSize(new Vector2(viewport.Size.X, _toolbarHeight));
         ImGui.SetNextWindowSizeConstraints(
-            new Vector2(viewport.Size.X, toolbarHeight),
-            new Vector2(viewport.Size.X, toolbarHeight)
+            new Vector2(viewport.Size.X, _toolbarHeight),
+            new Vector2(viewport.Size.X, _toolbarHeight)
         );
         ImGui.SetNextWindowViewport(viewport.ID);
 
@@ -188,19 +320,19 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         PushToolbarButtonStyle();
 
         if (ImGui.Button("File")) {
-            ImGui.OpenPopup("##FileMenu");
+            OpenToolbarPopup("##FileMenu");
         }
         DrawFileMenu();
 
         ImGui.SameLine();
         if (ImGui.Button("Tabs")) {
-            ImGui.OpenPopup("##TabsContext");
+            OpenToolbarPopup("##TabsContext");
         }
         EditorTabs.ContextDrawTab();
 
         ImGui.SameLine();
         if (ImGui.Button("Tools")) {
-            ImGui.OpenPopup("##ToolMenu");
+            OpenToolbarPopup("##ToolMenu");
         }
         DrawToolMenu();
 
@@ -231,23 +363,128 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     }
     private static void PopToolbarButtonStyle () => ImGui.PopStyleColor(4);
 
+    /// <summary>
+    /// Popup/menu styling. Must be pushed before <c>BeginPopup*</c> and popped after
+    /// <c>EndPopup</c> (also on the not-open path): popups inherit the current style
+    /// stack, and the toolbar's zero-vertical WindowPadding was making every menu row
+    /// sit edge to edge with no frame. Menus also get an explicit brighter border and
+    /// surface so they read as their own layer over the dark panels.
+    /// </summary>
+    public static void PushPopupStyle () {
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(7f, 6f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(5f, 4f));
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(6f, 3f));
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupBorderSize, 1f);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, EditorUIStyle.PopupBackgroundColor);
+        ImGui.PushStyleColor(ImGuiCol.Border, EditorUIStyle.PopupBorderColor);
+    }
+    public static void PopPopupStyle () {
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(4);
+    }
+
+    /// <summary>
+    /// Opens a toolbar popup and remembers the button that owns it. Menus drop down
+    /// below the bar, so the pointer resting on the button is already "outside" —
+    /// without the owner rect the popup closed after the auto-close delay while the
+    /// pointer had not moved, and a second click reopened it only to close again.
+    /// </summary>
+    private static void OpenToolbarPopup (string id) {
+        ImGui.OpenPopup(id);
+        _popupOwnerMin = ImGui.GetItemRectMin();
+        _popupOwnerMax = ImGui.GetItemRectMax();
+        _popupOwnerId = id;
+    }
+
     private void DrawFileMenu () {
-        if (!ImGui.BeginPopup("##FileMenu")) return;
+        PushPopupStyle();
+        if (!ImGui.BeginPopup("##FileMenu")) {
+            PopPopupStyle();
+            return;
+        }
+        AutoClosePopup("##FileMenu");
 
         if (ImGui.MenuItem("Save Scene", "Ctrl+S")) SaveScene();
         ImGui.Separator();
         if (ImGui.MenuItem("Exit")) Windows.Window.Close();
 
         ImGui.EndPopup();
+        PopPopupStyle();
     }
 
     private static void DrawToolMenu () {
-        if (!ImGui.BeginPopup("##ToolMenu")) return;
+        PushPopupStyle();
+        if (!ImGui.BeginPopup("##ToolMenu")) {
+            PopPopupStyle();
+            return;
+        }
+        AutoClosePopup("##ToolMenu");
 
         /// Intentionally empty for now — the menu exists so tools have a home later.
         ImGui.MenuItem("No tools yet", null, false, false);
 
         ImGui.EndPopup();
+        PopPopupStyle();
+    }
+
+    /// <summary>How long the pointer may stay outside a menu before it closes itself.</summary>
+    private const double popupAutoCloseDelay = 0.2d;
+    private static double _popupHoverLeftAt = -1d;
+    /// <summary>The pointer may sit this far outside a popup edge and still count as inside.</summary>
+    private const float popupHoverMargin = 4f;
+
+    /// <summary>
+    /// Dismisses the current popup once the pointer has been outside it for a moment.
+    /// ImGui menus otherwise stay open until something is clicked. Child popups count as
+    /// part of the parent, so opening "Create > Mesh" does not close "Create" first.
+    /// Call right after BeginPopup and before EndPopup.
+    /// </summary>
+    public static void AutoClosePopup (string? ownerPopup = null) {
+        /// A popup is placed under the pointer when it opens, but ImGui only resolves the
+        /// hovered window on a later frame. Starting (or inheriting) a countdown on that
+        /// frame made a menu that was just clicked open look abandoned and close itself.
+        if (ImGui.IsWindowAppearing()) {
+            _popupHoverLeftAt = -1d;
+            return;
+        }
+
+        if (IsPopupHovered(ownerPopup)) {
+            _popupHoverLeftAt = -1d;
+            return;
+        }
+
+        double now = ImGui.GetTime();
+        if (_popupHoverLeftAt < 0d) {
+            _popupHoverLeftAt = now;
+            return;
+        }
+        if (popupAutoCloseDelay <= now - _popupHoverLeftAt) {
+            _popupHoverLeftAt = -1d;
+            ImGui.CloseCurrentPopup();
+        }
+    }
+
+    /// <summary>The pointer is over this popup, one of its child menus, or its toolbar button.</summary>
+    private static bool IsPopupHovered (string? ownerPopup) {
+        /// IsWindowHovered reports false while an item is being dragged and lags a frame
+        /// behind a popup that just appeared, so the popup rectangle is checked as well.
+        if (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+            return true;
+
+        Vector2 mouse = ImGui.GetIO().MousePos;
+        Vector2 min = ImGui.GetWindowPos();
+        Vector2 max = min + ImGui.GetWindowSize();
+        if (min.X - popupHoverMargin <= mouse.X && mouse.X <= max.X + popupHoverMargin
+            && min.Y - popupHoverMargin <= mouse.Y && mouse.Y <= max.Y + popupHoverMargin)
+            return true;
+
+        /// The owning toolbar button counts as part of the menu: the pointer has to pass
+        /// over it to reach the menu and may rest there while the menu is open.
+        if (ownerPopup is not null && ownerPopup == _popupOwnerId)
+            return _popupOwnerMin.X - popupHoverMargin <= mouse.X && mouse.X <= _popupOwnerMax.X + popupHoverMargin
+                && _popupOwnerMin.Y - popupHoverMargin <= mouse.Y && mouse.Y <= _popupOwnerMax.Y + popupHoverMargin;
+
+        return false;
     }
 
     private bool OnClosingRequest () {
@@ -334,8 +571,8 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     private void DrawDockHost (uint dockspaceId) {
         ImGuiViewportPtr viewport = ImGui.GetMainViewport();
-        Vector2 hostPos = viewport.Pos + new Vector2(0, toolbarHeight);
-        Vector2 hostSize = viewport.Size - new Vector2(0, toolbarHeight);
+        Vector2 hostPos = viewport.Pos + new Vector2(0, _toolbarHeight);
+        Vector2 hostSize = viewport.Size - new Vector2(0, _toolbarHeight);
 
         ImGui.SetNextWindowPos(hostPos);
         ImGui.SetNextWindowSize(hostSize);
@@ -360,12 +597,18 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     public static void DrawTabContext (IEditorTab tab) {
         //if (ImGui.BeginPopupContextItem("##" + Name + "TabContext")) {
+        PushPopupStyle();
         if (ImGui.BeginPopupContextItem("##TabContext")) {
-            if (ImGui.MenuItem("Close"))
+            AutoClosePopup();
+
+            if (ImGui.MenuItem("Close")) {
                 tab.isActive = false;
+                ImGui.CloseCurrentPopup();
+            }
 
             ImGui.EndPopup();
         }
+        PopPopupStyle();
     }
 
     public static bool DrawComponent (Component component) {
@@ -381,12 +624,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         bool open = ImGui.CollapsingHeader(component.Name, ImGuiTreeNodeFlags.DefaultOpen);
 
         /// must come right after the header, it attaches to the last item
+        PushPopupStyle();
         if (ImGui.BeginPopupContextItem("##ComponentContext")) {
+            AutoClosePopup();
+
             ImGui.BeginDisabled(component is Transform);
             if (ImGui.MenuItem("Remove")) remove = true;
             ImGui.EndDisabled();
             ImGui.EndPopup();
         }
+        PopPopupStyle();
 
         if (open) {
             if (_drawers.TryGetValue(component.GetType(), out var componentDrawer)) {
@@ -524,7 +771,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
         if (!Equals(value, drawn)) {
             if (target is ColliderComponent collider) collider.Refresh();
-            SceneManager.ActiveScene?.MarkDirty();
+            /// Static members (the editor palette drawn through DrawObject(Type)) belong to
+            /// the editor, not the scene — editing them must not mark the scene unsaved.
+            if (target is not null) SceneManager.ActiveScene?.MarkDirty();
         }
     }
 
@@ -1044,7 +1293,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             .ToArray();
     }
 
-    /// <> <?>
+    private static float ResolveFontSize () =>
+        Math.Clamp(EditorPreferences.FontSize, EditorPreferences.MinFontSize, EditorPreferences.MaxFontSize);
+
     public /*unsafe*/ void SetFont (byte[] fontData) {
         ImGuiIOPtr io = ImGui.GetIO();
         io.Fonts.Clear();
@@ -1052,18 +1303,24 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         IntPtr fontPtr = Marshal.AllocHGlobal(fontData.Length);
         Marshal.Copy(fontData, 0, fontPtr, fontData.Length);
 
-        io.Fonts.AddFontFromMemoryTTF(fontPtr, fontData.Length, 16.0f);
+        io.Fonts.AddFontFromMemoryTTF(fontPtr, fontData.Length, ResolveFontSize());
         /// don't free fontPtr — ImGui takes ownership (FontDataOwnedByAtlas defaults true) and frees it internally
 
         io.Fonts.Build();
         RecreateFontDeviceTexture();
     }
 
-    /// <summary>Restores the built-in ImGui font.</summary>
-    private void ResetFont () {
+    /// <summary>Restores the built-in ImGui font at the preferred size.</summary>
+    private unsafe void ResetFont () {
         ImGuiIOPtr io = ImGui.GetIO();
         io.Fonts.Clear();
-        io.Fonts.AddFontDefault();
+
+        ImFontConfigPtr config = ImGuiNative.ImFontConfig_ImFontConfig();
+        config.SizePixels = ResolveFontSize();
+        /// AddFontDefault copies the config, so the native allocation can be released here.
+        io.Fonts.AddFontDefault(config);
+        ImGuiNative.ImFontConfig_destroy(config);
+
         io.Fonts.Build();
         RecreateFontDeviceTexture();
     }

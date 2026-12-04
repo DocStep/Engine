@@ -112,6 +112,9 @@ public class Skybox : IDisposable {
         gl.Enable(EnableCap.CullFace);
         gl.CullFace(TriangleFace.Front);
         gl.DepthMask(false);
+        /// The sky sits exactly on the far plane and is drawn after the opaque pass;
+        /// Lequal lets it fill only the pixels no geometry claimed.
+        gl.DepthFunc(DepthFunction.Lequal);
 
         if (m == SkyMode.Texture) Texture!.Bind(TextureUnit.Texture0);
         else if (m == SkyMode.Baked) {

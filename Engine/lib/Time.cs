@@ -21,10 +21,19 @@ public static class Time {
     public static bool isPaused = false;
     public static double timeScale = 1d;
 
-    /// Measured on the real frame time (smoothed), not the configured cap, so the
-    /// readout still tells the truth when Max FPS is set.
+    /// <summary>
+    /// Rendered frames per second (smoothed real frame time). In the editor this is the
+    /// viewport/UI rate, which deliberately ignores the gameplay cap.
+    /// </summary>
     [Readonly] public static int FPS =>
         0d < _smoothedDeltaTime ? (int)Math.Round(1d/_smoothedDeltaTime) : 0;
+
+    /// <summary>
+    /// Gameplay ticks per second. With a frame cap the editor may render several frames
+    /// per simulated tick, so this can be lower than <see cref="FPS"/> by design.
+    /// </summary>
+    [Readonly] public static int GameFPS =>
+        0d < _smoothedGameDeltaTime ? (int)Math.Round(1d/_smoothedGameDeltaTime) : 0;
 
 
     /// --- Game time: stops/scales with isPaused / timeScale ---
@@ -77,6 +86,15 @@ public static class Time {
     }
     [Hide] private static double _smoothedDeltaTime;
 
+    /// <summary>Delta of the last gameplay tick; zero on frames where the cap skipped it.</summary>
+    [Hide] private static double _gameDeltaTime;
+    [InspectorName("GameDeltaTime")]
+    public static double gameDeltaTime {
+        get => _gameDeltaTime;
+        internal set => _gameDeltaTime = value;
+    }
+    [Hide] private static double _smoothedGameDeltaTime;
+
     
     [Separator, Readonly]
     public static string CurrentTime {
@@ -94,8 +112,12 @@ public static class Time {
     }
 
 
-    /// --- Called once per frame by the engine loop with the raw, unscaled delta ---
-    internal static void Update (double rawDeltaTime) {
+    /// <summary>
+    /// Called once per frame by the engine loop.
+    /// <paramref name="rawDeltaTime"/> is the real frame time; <paramref name="gameplayDeltaTime"/>
+    /// is the time to simulate this frame, which is zero when a frame cap skips gameplay.
+    /// </summary>
+    internal static void Update (double rawDeltaTime, double gameplayDeltaTime) {
         /// Exponential average: single-frame hitches would otherwise make the FPS readout jump
         _smoothedDeltaTime = _smoothedDeltaTime <= 0d
             ? rawDeltaTime
@@ -104,8 +126,16 @@ public static class Time {
         unscaledDeltaTime = rawDeltaTime;
         unscaledTime += rawDeltaTime;
 
+        /// Only sample real ticks, otherwise skipped frames would drag the average to 0.
+        if (0d < gameplayDeltaTime) {
+            _smoothedGameDeltaTime = _smoothedGameDeltaTime <= 0d
+                ? gameplayDeltaTime
+                : _smoothedGameDeltaTime*0.9d + gameplayDeltaTime*0.1d;
+        }
+        _gameDeltaTime = gameplayDeltaTime;
+
         double scale = isPaused ? 0d : timeScale;
-        deltaTime = rawDeltaTime * scale;
+        deltaTime = gameplayDeltaTime * scale;
         time += deltaTime;
     }
 

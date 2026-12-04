@@ -8,23 +8,34 @@ namespace Editor.Graphics;
 /// muted terracotta accent. Soft rounding and almost no borders so the UI reads like
 /// drawn sheets rather than framed panels.
 /// </summary>
+/// <remarks>
+/// The colors are public mutable statics on purpose: the Editor tab draws this type
+/// through <see cref="EditorUI.DrawObject(Type)"/>, so every color is a live color
+/// picker. Editing one only changes the stored value — <see cref="SetAccentColor"/>
+/// must be rerun afterwards to push it into ImGui's style.
+/// </remarks>
 public static class EditorUIStyle {
 
     /// <summary>Accent: muted terracotta, brightened enough to read on graphite.</summary>
-    public static readonly Vector4 AccentColor = new Vector4(0.80f, 0.47f, 0.32f, 1);
-    /// <summary>Raised surfaces: headers, buttons, inputs.</summary>
-    public static readonly Vector4 AmbientColor = new Vector4(0.129f, 0.125f, 0.118f, 1);
+    [DrawColor] public static Vector4 AccentColor = new Vector4(0.80f, 0.47f, 0.32f, 1);
     /// <summary>Base surface: warm near-black graphite.</summary>
-    public static readonly Vector4 BackgroundColor = new Vector4(0.078f, 0.076f, 0.073f, 1);
+    [DrawColor] public static Vector4 BackgroundColor = new Vector4(0.078f, 0.076f, 0.073f, 1);
+    /// <summary>Raised surfaces: headers, buttons, inputs.</summary>
+    [DrawColor] public static Vector4 AmbientColor = new Vector4(0.129f, 0.125f, 0.118f, 1);
 
-    public static readonly Vector4 InkColor = new Vector4(0.880f, 0.865f, 0.835f, 1);
-    public static readonly Vector4 MutedTextColor = new Vector4(0.520f, 0.500f, 0.465f, 1);
-    public static readonly Vector4 LineColor = new Vector4(0.190f, 0.185f, 0.175f, 1);
+    [DrawColor] public static Vector4 InkColor = new Vector4(0.880f, 0.865f, 0.835f, 1);
+    [DrawColor] public static Vector4 MutedTextColor = new Vector4(0.520f, 0.500f, 0.465f, 1);
+    [DrawColor] public static Vector4 LineColor = new Vector4(0.190f, 0.185f, 0.175f, 1);
+
+    /// <summary>Popup surface: one step above the window surface so menus read as flying sheets.</summary>
+    [DrawColor] public static Vector4 PopupBackgroundColor = new Vector4(0.135f, 0.131f, 0.123f, 1f);
+    /// <summary>Popup edge: brighter than the in-window hairlines, or the menu has no visible frame.</summary>
+    [DrawColor] public static Vector4 PopupBorderColor = new Vector4(0.320f, 0.305f, 0.285f, 1f);
 
     /// <summary>Toolbar buttons: the accent at a few brightnesses, so they read as one family.</summary>
-    public static readonly Vector4 ToolbarButtonColor = AccentColor * new Vector4(0.34f, 0.34f, 0.34f, 1f);
-    public static readonly Vector4 ToolbarButtonHovered = AccentColor * new Vector4(0.52f, 0.52f, 0.52f, 1f);
-    public static readonly Vector4 ToolbarButtonActive = AccentColor * new Vector4(0.70f, 0.70f, 0.70f, 1f);
+    [Hide] public static Vector4 ToolbarButtonColor => AccentColor * new Vector4(0.34f, 0.34f, 0.34f, 1f);
+    [Hide] public static Vector4 ToolbarButtonHovered => AccentColor * new Vector4(0.52f, 0.52f, 0.52f, 1f);
+    [Hide] public static Vector4 ToolbarButtonActive => AccentColor * new Vector4(0.70f, 0.70f, 0.70f, 1f);
 
 
     public static void SetAccentColor () {
@@ -47,13 +58,23 @@ public static class EditorUIStyle {
 
         /// Space
         style.WindowPadding = new Vector2(10f, 8f);
-        style.FramePadding = new Vector2(8f, 3f);
-        style.ItemSpacing = new Vector2(8f, 4f);
+        /// FramePadding.X doubles as the padding around a tree node's unfold arrow, so keep
+        /// it tight: wide optional padding makes the tree's left gutter feel empty.
+        style.FramePadding = new Vector2(6f, 3f);
+        style.ItemSpacing = new Vector2(6f, 4f);
         style.ItemInnerSpacing = new Vector2(6f, 4f);
-        style.IndentSpacing = 18f;
+        style.IndentSpacing = 12f;
         style.ScrollbarSize = 12f;
         style.GrabMinSize = 10f;
+        /// Splitter between docked panels: the stock 2 px is a pixel-perfect target. Thicker
+        /// separators make every shared edge — including the junctions of four panels — easier
+        /// to grab for resizing.
+        style.DockingSeparatorSize = 4f;
         style.WindowTitleAlign = new Vector2(0f, 0.5f);
+        /// Docked panels have no title bar, so the menu triangle only ever showed up as a
+        /// stray mark in the top-left corner of each window. Hiding it also lets the tab
+        /// headers start at the window edge.
+        style.WindowMenuButtonPosition = ImGuiDir.None;
 
         /// Text
         style.Colors[(int)ImGuiCol.Text] = InkColor;
@@ -62,7 +83,7 @@ public static class EditorUIStyle {
         /// Surfaces
         style.Colors[(int)ImGuiCol.WindowBg] = BackgroundColor;
         style.Colors[(int)ImGuiCol.ChildBg] = new Vector4(0f, 0f, 0f, 0f); /// children inherit the surface
-        style.Colors[(int)ImGuiCol.PopupBg] = new Vector4(0.105f, 0.102f, 0.096f, 0.98f);
+        style.Colors[(int)ImGuiCol.PopupBg] = PopupBackgroundColor;
         style.Colors[(int)ImGuiCol.MenuBarBg] = AmbientColor;
 
         style.Colors[(int)ImGuiCol.Border] = LineColor;
@@ -140,6 +161,21 @@ public static class EditorUIStyle {
         style.Colors[(int)ImGuiCol.NavWindowingHighlight] = new Vector4(1f, 1f, 1f, 0.7f);
         style.Colors[(int)ImGuiCol.NavWindowingDimBg] = new Vector4(0f, 0f, 0f, 0.25f);
         style.Colors[(int)ImGuiCol.ModalWindowDimBg] = new Vector4(0f, 0f, 0f, 0.5f);
+    }
+
+    /// <summary>Style colors that the inspector edits, for cheap change detection.</summary>
+    public static Vector4[] SnapshotColors () => [
+        AccentColor, BackgroundColor, AmbientColor, InkColor,
+        MutedTextColor, LineColor, PopupBackgroundColor, PopupBorderColor,
+    ];
+
+    /// <summary>True when any editable color differs from <paramref name="snapshot"/>.</summary>
+    public static bool ColorsChanged (Vector4[] snapshot) {
+        Vector4[] current = SnapshotColors();
+        if (snapshot.Length != current.Length) return true;
+        for (int i = 0; i < current.Length; i++)
+            if (snapshot[i] != current[i]) return true;
+        return false;
     }
 
 }

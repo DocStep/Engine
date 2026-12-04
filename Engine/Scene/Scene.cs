@@ -146,7 +146,11 @@ public class Scene : IAsset<Scene> {
         try {
             Prefab.LoadObjects(path);
         } catch (Exception exception) {
-            Log.log($"Failed to load scene '{path}': {exception.Message}", LogType.error);
+            /// Reflection-based object creation wraps the real failure; keep it visible.
+            Exception root = exception is System.Reflection.TargetInvocationException { InnerException: { } inner }
+                ? inner
+                : exception;
+            Log.log($"Failed to load scene '{path}': {root.Message}\n{root.StackTrace}", LogType.error);
             DestroyObjects(scene);
             SceneManager.Instance.Scenes.Remove(scene);
             return null;

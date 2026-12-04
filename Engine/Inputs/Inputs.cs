@@ -99,6 +99,20 @@ public static class Inputs {
         //Log.log("MouseShow");
     }
     public static bool isMouseVisible { get; private set; } = true;
+    /// <summary>
+    /// Set by the editor while its panels own the pointer: gameplay input (movement,
+    /// look and mouse buttons) is neutralized for the frame so editing never leaks into
+    /// the running game. A hidden (locked) pointer means the game has focus.
+    /// </summary>
+    public static bool isGameplayBlocked { get; set; } = false;
+
+    /// <summary>Gameplay actions that are neutralized while <see cref="isGameplayBlocked"/> is set.</summary>
+    private static readonly string[] gameplayActions = {
+        LMB, RMB, WheelButton, Mouse3, Mouse4, WheelUp, WheelDown,
+        MoveForward, MoveBack, MoveRight, MoveLeft, MoveUp, MoveDown,
+        Jump, Crouch, Prone, Space,
+        _0, _1, _2, _3, _4, _5, _6, _7, _8, _9,
+    };
 
 
     public const string LMB = nameof(LMB);
@@ -344,9 +358,30 @@ public static class Inputs {
         isMouseOver_Window = 0 <= MousePos_Window.X && MousePos_Window.X < Windows.Window.Size.X && 0 <= MousePos_Window.Y && MousePos_Window.Y < Windows.Window.Size.Y;
         isMouseOver = isMouseOver_Window;
 
+        if (isGameplayBlocked) BlockGameplayInput();
+
         de_UpdateInput?.Invoke();
 
         //Log.log("MousePos_Scene", MousePos_Scene);
+    }
+
+
+    /// <summary>
+    /// Clears gameplay input for this frame. Editor-scoped actions (Escape, Ctrl+P,
+    /// camera focus, gizmo toggles...) stay untouched so shortcuts keep working.
+    /// </summary>
+    private static void BlockGameplayInput () {
+        WASD = Vector2.Zero;
+        WASDY = Vector3.Zero;
+        MouseDelta = Vector2.Zero;
+        Wheel = 0f;
+
+        for (int a = 0; a < gameplayActions.Length; a++) {
+            if (!Actions.TryGetValue(gameplayActions[a], out InputsGroup? group)) continue;
+            group.pressed = false;
+            group.pressedDown = false;
+            group.pressedUp = false;
+        }
     }
 
 

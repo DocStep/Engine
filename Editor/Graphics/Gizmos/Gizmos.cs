@@ -131,12 +131,21 @@ public static class Gizmos {
 
     public readonly static GizmoSelected _gizmo_Selected = null!;
 
+    /// Scene gizmo visibility, exposed in the Graphics tab. The master switch is
+    /// Constants.drawGizmos (it also gates component/collider gizmos).
+    public static bool drawSelected = true;
+    public static bool drawGrid = true;
+    public static bool drawWorldAxes = true;
+    public static bool drawSun = true;
+    public static bool drawOrientationWidget = true;
+
 
     public static void Draw () {
         if (Renderer.Instance.Camera is null) {
             Log.log($"No {nameof(Camera)} found");
             return;
         }
+        if (!Constants.drawGizmos) return;
 
         GL.Enable(EnableCap.Blend);
         GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -145,16 +154,13 @@ public static class Gizmos {
 
         GLDebug.DrawAll();
 
-        _gizmo_Selected.Draw();
-
-        GizmoGrid();
-        GizmoAxes();
-        GizmoSun();
+        if (drawSelected) _gizmo_Selected.Draw();
+        if (drawGrid) GizmoGrid();
+        if (drawWorldAxes) GizmoAxes();
+        if (drawSun) GizmoSun();
 
         /// UI Layer — separate camera/viewport
-        DrawGizmoAxesWidget();
-
-
+        if (drawOrientationWidget) DrawGizmoAxesWidget();
     }
     public static void SetUniforms (Shader shader, bool depthTest = true, bool depthWrite = true) {
         if (Renderer.Instance.Camera is null) return;

@@ -25,6 +25,10 @@ public class RendererEditor : Renderer {
         de_PreRender += DrawComponentGizmos;
         de_DrawAfterPostProcess += Gizmos.Draw;
 
+        /// Editor views draw the grid/axes after post, so they need the scene depth copied into
+        /// the output target to be occluded by geometry. The selection handle stays on top.
+        PostProcess.OverlayComposite = true;
+
         GamePostProcess = new PostProcessStack {
             Tonemap = new PostProcessPass(_mat_Tonemap) {
                 OnApply = shader => {

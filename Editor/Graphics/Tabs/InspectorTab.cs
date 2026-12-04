@@ -51,7 +51,11 @@ public class InspectorTab : IEditorTab {
             ImGui.OpenPopup("##AddComponent");
         }
 
-        if (!ImGui.BeginPopup("##AddComponent")) return;
+        EditorUI.PushPopupStyle();
+        if (!ImGui.BeginPopup("##AddComponent")) {
+            EditorUI.PopPopupStyle();
+            return;
+        }
 
         ImGui.SetNextItemWidth(220);
         ImGui.InputTextWithHint("##filter", "Search...", ref _componentFilter, 64);
@@ -77,6 +81,7 @@ public class InspectorTab : IEditorTab {
         ImGui.EndChild();
 
         ImGui.EndPopup();
+        EditorUI.PopPopupStyle();
     }
 
     /// every non-abstract Component subclass, cached

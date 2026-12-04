@@ -31,26 +31,37 @@ public class Renderer {
         Skybox = new Skybox(_tex_Skybox);
         //Skybox = new Skybox(_hdr_Skybox);
 
-        Shadow = new ShadowMap(4096);
+        Shadow = new ShadowMap(Settings.ShadowResolution);
         PointShadows = new PointShadowMap();
 
         PostProcess = new PostProcessStack() {
+            PresentDirect = GetType() == typeof(Renderer),
             Tonemap = new PostProcessPass(_mat_Tonemap) {
                 //Ldr = true,
                 OnApply = shader => {
                     shader.SetFloat(uExposure, Camera!.Exposure);
                     shader.SetInt(uTonemapMode, (int)Camera!.TonemapMode);
+
+                    /// AO is multiplied in here instead of a separate full-resolution pass
+                    PostProcessStack? stack = ActiveViewStack;
+                    bool ao = stack is not null && stack.AOTexture != 0;
+                    if (ao) {
+                        GL.ActiveTexture(TextureUnit.Texture2);
+                        GL.BindTexture(TextureTarget.Texture2D, stack!.AOTexture);
+                        shader.SetInt(uAO, 2);
+                    }
+                    shader.SetInt(uAOEnabled, ao ? 1 : 0);
                 }
             },
         };
         SsaoPass = new PostProcessPass(_mat_SSAO);
         SsaoBlurPass = new PostProcessPass(_mat_SSAO_Blur);
-        AoApplyPass = new PostProcessPass(_mat_SSAO_Composite);
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Depth));
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Grayscale));
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Depth));
         //PostProcess.Effects.Add(new PostProcessPass(_mat_CameraFocus) { Ldr = true, });
-        PostProcess.Effects.Add(new PostProcessPass(_mat_Fxaa) { Ldr = true, });
+        FxaaPass = new PostProcessPass(_mat_Fxaa) { Ldr = true, };
+        PostProcess.Effects.Add(FxaaPass);
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Vignette) { Ldr = true, });
         //PostProcess.Effects.Add(new PostProcessPass(_mat_Vignette) { Enabled = false, Ldr = true, });
 
@@ -91,7 +102,28 @@ public class Renderer {
     public readonly TextRenderer TextRenderer = null!;
     protected readonly PostProcessPass SsaoPass = null!;
     protected readonly PostProcessPass SsaoBlurPass = null!;
-    protected readonly PostProcessPass AoApplyPass = null!;
+    protected readonly PostProcessPass FxaaPass = null!;
+
+    /// <summary>Quality knobs, edited live from the Graphics tab.</summary>
+    public RenderSettings Settings = new();
+
+    /// <summary>
+    /// Created on first use: the trace shaders are compiled lazily so a GLSL problem in the
+    /// optional path cannot take down startup. A failed compile is remembered and the scene
+    /// falls back to the raster path.
+    /// </summary>
+    private RayTracer? rayTracer;
+    private bool rayTracerFailed;
+    public RayTracer? GetRayTracer () {
+        if (rayTracer is not null || rayTracerFailed) return rayTracer;
+        try {
+            rayTracer = new RayTracer();
+        } catch (Exception exception) {
+            rayTracerFailed = true;
+            Log.log("Ray tracer disabled — shader failed: " + exception.Message, LogType.error);
+        }
+        return rayTracer;
+    }
 
 
     /// Debug
@@ -139,7 +171,7 @@ public class Renderer {
 
 
     public virtual void Render () {
-        ClearFrame();
+        FrameProfiler.Frame();
 
         /// Render
         Camera = MainCamera;
@@ -159,7 +191,11 @@ public class Renderer {
 
         SetTargetSize();
 
-        DrawShadowPasses();
+        long stage = FrameProfiler.Begin(FrameProfiler.Stage.Shadow);
+        /// The ray-traced view computes its own analytic shadows, so the shadow maps would be
+        /// rendered and never sampled.
+        if (!Settings.RayTracing) DrawShadowPasses();
+        FrameProfiler.End(FrameProfiler.Stage.Shadow, stage);
 
         RenderView(PostProcess, Camera, int.MaxValue);
 
@@ -173,11 +209,18 @@ public class Renderer {
         Camera = MainCamera;
         if (Camera is not null) UpdateViewProjection(Width, Height);
 
+        FxaaPass.Enabled = Settings.FXAA;
+        if (_mat_SSAO is MaterialSSAO aoMaterial) aoMaterial.sampleCount = Settings.AOSamples;
+
         /// UI Stage
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.UI);
         de_DrawUI?.Invoke();
+        FrameProfiler.End(FrameProfiler.Stage.UI, stage);
         //ComponentManager.Instance.DrawRaw();
 
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.Present);
         PresentToBackbuffer();
+        FrameProfiler.End(FrameProfiler.Stage.Present, stage);
 
         de_PostRender?.Invoke();
 
@@ -207,16 +250,60 @@ public class Renderer {
         UpdateViewProjection(viewWidth, viewHeight);
         state.Reset();
 
+        /// Ray-traced mode replaces the whole raster scene path: no shadow sampling, no sky
+        /// triangle, no AO. The trace writes straight into the view's HDR scene color, then the
+        /// normal tonemap/FXAA chain runs as usual.
+        if (Settings.RayTracing && RunRayTracedView(stack)) return;
+
+        /// Super-sampled views keep the full normal buffer; the secondary view never runs AO
+        stack.UseNormals = Settings.SSAO;
         stack.BeginScene();
 
-        Skybox?.Draw();
-
         //SceneManager.ActiveScene?.DrawRaw();
+        long stage = FrameProfiler.Begin(FrameProfiler.Stage.Opaque);
         DrawSceneAll();
-        stack.RunAO(SsaoPass, SsaoBlurPass, AoApplyPass);
+        FrameProfiler.End(FrameProfiler.Stage.Opaque, stage);
+
+        /// Sky last: it only shades pixels the opaque pass left at the far plane
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.Sky);
+        Skybox?.Draw();
+        FrameProfiler.End(FrameProfiler.Stage.Sky, stage);
+
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.AO);
+        if (Settings.SSAO) stack.RunAO(SsaoPass, SsaoBlurPass, Settings.SsaoDownscale);
+        FrameProfiler.End(FrameProfiler.Stage.AO, stage);
+
         stack.EndNormalOutput();
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.Transparent);
         DrawTransparents();
+        FrameProfiler.End(FrameProfiler.Stage.Transparent, stage);
+
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
         stack.Run();
+        FrameProfiler.End(FrameProfiler.Stage.Post, stage);
+    }
+
+    /// <summary>
+    /// One ray-traced scene view. Returns false when the tracer could not be created (shader
+    /// compile failure), so the caller falls back to the raster path for this frame.
+    /// </summary>
+    private bool RunRayTracedView (PostProcessStack stack) {
+        RayTracer? tracer = GetRayTracer();
+        if (tracer is null) return false;
+
+        stack.UseNormals = false;
+        stack.BeginScene();
+        stack.ClearAO();
+
+        long stage = FrameProfiler.Begin(FrameProfiler.Stage.Opaque);
+        tracer.Render(stack, queue.Items, viewItemLimit, viewWidth, viewHeight, Settings);
+        FrameProfiler.End(FrameProfiler.Stage.Opaque, stage);
+
+        state.Reset(); /// RayTracer changed GL state behind the cache
+        stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
+        stack.Run();
+        FrameProfiler.End(FrameProfiler.Stage.Post, stage);
+        return true;
     }
 
     /// <summary>Extra views (editor game view) render after the primary one; overhead is zero otherwise.</summary>
@@ -249,6 +336,7 @@ public class Renderer {
         Stats.SceneSize = new Vector2(Windows.Window.Size.X, Windows.Window.Size.Y);
     }
     public virtual void PresentToBackbuffer () {
+        if (PostProcess.PresentDirect) return; /// the tonemap already landed in the backbuffer
         PostProcess.PresentToBackbuffer(); /// blit _outputFbo into fbo 0
     }
 
@@ -464,10 +552,12 @@ public class Renderer {
     void DrawShadowPasses () {
         SunShadowLight = null;
         Array.Clear(PointShadows.Slots);
-        if (!Lighting.UseShadow) return;
+        if (!Lighting.UseShadow || !Settings.Shadows) return;
+
+        if (Shadow.Size != Settings.ShadowResolution) Shadow.Resize(Settings.ShadowResolution);
 
         DrawSunShadowPass();
-        DrawPointShadowPass();
+        if (Settings.PointShadows) DrawPointShadowPass();
 
         GL.CullFace(TriangleFace.Back);
         state.Reset();
@@ -565,9 +655,11 @@ public class Renderer {
         Engine.Instance.de_Render -= Render;
         Windows.Window.FramebufferResize -= OnFrameBufferResize;
         Engine.Instance.de_Closing -= Dispose;
+        FrameProfiler.Dispose();
 
         TextRenderer.Dispose();
 
+        rayTracer?.Dispose();
         Skybox?.Dispose();
         PostProcess.Dispose();
 

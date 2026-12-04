@@ -13,7 +13,7 @@ public static class GameLauncher {
     private const string LibrariesFolder = "libs";
 
     public static void Run (string[] args, LaunchSettings options) {
-        bool editor = options.UseEditor && !options.Packaged;
+        bool editor = options.UseEditor && !options.Packaged && Environment.GetEnvironmentVariable("ENGINE_NO_EDITOR") is not "1";
         EngineLaunchOptions requested = EngineLaunchOptions.Parse(args);
         Dirs.InitializeProjectRoot(requested.ProjectRoot);
         bool explicitScene = requested.ScenePath is not null;
@@ -45,6 +45,7 @@ public static class GameLauncher {
             Editor = editor,
             EditorRenderer = editor ? options.EditorRenderer : null,
             OnEditorLoad = editor ? options.OnEditorLoad : null,
+            OnLoad = options.OnLoad,
         }).Run();
     }
 

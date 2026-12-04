@@ -35,17 +35,31 @@ public static class EditorTabs {
 
 
     public static void ContextDrawTab () {
-        if (!ImGui.BeginPopup("##" + "TabsContext")) return;
+        /// Opened from the toolbar, whose style stack has zero window padding; the menu
+        /// needs its own padding and frame.
+        EditorUI.PushPopupStyle();
+        if (!ImGui.BeginPopup("##" + "TabsContext")) {
+            EditorUI.PopPopupStyle();
+            return;
+        }
+        EditorUI.AutoClosePopup("##TabsContext");
 
         foreach (var tabKV in tabs) {
             IEditorTab tab = tabKV.Value;
-            bool active = tab.isActive;
 
-            if (ImGui.Checkbox(tab.Name, ref active))
-                tab.isActive = active;
+            /// Checked menu items, not checkboxes: this is a menu like File/Tools, and the
+            /// checkbox squares with their own padding made it read as a settings panel.
+            /// Toggling a tab closes the list — the menu is a quick switch, not a
+            /// persistent settings panel, so it should not linger over the viewport.
+            if (ImGui.MenuItem(tab.Name, null, tab.isActive)) {
+                tab.isActive = !tab.isActive;
+                ImGui.CloseCurrentPopup();
+                break;
+            }
         }
 
         ImGui.EndPopup();
+        EditorUI.PopPopupStyle();
     }
 
 

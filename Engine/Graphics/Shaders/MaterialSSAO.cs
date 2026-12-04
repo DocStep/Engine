@@ -21,7 +21,8 @@ public class MaterialSSAO : Material {
 
         shader.SetMatrix4x4(Shader.uProjection, Renderer.Instance.m4x4_Projection);
         shader.SetMatrix4x4(Shader.uInvProjection, invProjection);
-        Vector2 viewSize = Renderer.Instance.ActiveViewSize;
+        /// AO can run below scene resolution; texel size must match the AO target, not the view
+        Vector2 viewSize = Renderer.Instance.ActiveViewStack?.PassSize ?? Renderer.Instance.ActiveViewSize;
         shader.SetVector2(Shader.uTexelSize, new Vector2(1f/viewSize.X, 1f/viewSize.Y));
         shader.SetFloat(Shader.uRadius, radius);
         shader.SetFloat(Shader.uBias, bias);

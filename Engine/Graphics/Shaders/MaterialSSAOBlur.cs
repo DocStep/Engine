@@ -16,7 +16,7 @@ public class MaterialSSAOBlur : Material {
     public override void ApplyCustom () {
         if (Renderer.Instance is null || Renderer.Instance.Camera is null) return;
 
-        Vector2 viewSize = Renderer.Instance.ActiveViewSize;
+        Vector2 viewSize = Renderer.Instance.ActiveViewStack?.PassSize ?? Renderer.Instance.ActiveViewSize;
         shader.SetVector2(Shader.uTexelSize, new Vector2(1f/viewSize.X, 1f/viewSize.Y));
         shader.SetFloat(Shader.uNear, Renderer.Instance.Camera.Near);
         shader.SetFloat(Shader.uFar, Renderer.Instance.Camera.Far);

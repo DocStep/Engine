@@ -59,6 +59,20 @@ public class Engine : IDisposable {
 
     private EngineLaunchOptions launchOptions = null!;
     private bool isEditorLaunch;
+    /// <summary>Pause state of the previous frame, for one-shot transition work.</summary>
+    private bool wasPaused;
+
+    /// <summary>Whether this engine was started in editor mode.</summary>
+    public bool IsEditor => isEditorLaunch;
+
+    /// <summary>Configured frame cap in frames per second; 0 = uncapped.</summary>
+    private static double fpsMax;
+    /// <summary>The active frame cap (0 = uncapped).</summary>
+    public static double FPSMax => fpsMax;
+
+    /// <summary>Editor mode: real time not yet simulated because of the gameplay cap.</summary>
+    private double gameplayPool;
+    private readonly System.Diagnostics.Stopwatch sw_FramePacing = System.Diagnostics.Stopwatch.StartNew();
 
     private void Init (EngineEntryPoint? entryPoint) {
         string[] commandLineArguments = Environment.GetCommandLineArgs();
@@ -71,6 +85,9 @@ public class Engine : IDisposable {
 
         CrashHandler.Init();
         ThreadUtils.Init();
+        /// 1 ms system timer, so the frame cap can actually hit its deadline instead of
+        /// overshooting by the default ~15.6 ms tick (Thread.Sleep granularity).
+        if (OperatingSystem.IsWindows()) timeBeginPeriod(1);
         Log.Init();
         Log.log($"========== Run ==========", LogType.system);
         Log.log($"===== Utils Layer =====", LogType.system);
@@ -166,8 +183,21 @@ public class Engine : IDisposable {
 
         WindowInput.Update();
         Inputs.Update();
+        Stats.LatencyInput = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
 
-        if ((Inputs.Actions[Inputs.NavBack].pressedDown || Inputs.Actions[Inputs.Exit].pressedDown)
+        /// In the editor, Escape first takes the pointer back from the game instead of
+        /// asking to quit. The scene's camera locks the mouse; releasing it lets the user
+        /// move between the editor panels (Unity does the same). Clicking the game view
+        /// hands the pointer back.
+        bool releasedPointer = false;
+        if (isEditorLaunch && !Inputs.isMouseVisible
+            && (Inputs.Actions[Inputs.NavBack].pressedDown || Inputs.Actions[Inputs.Exit].pressedDown)) {
+            Inputs.MouseShow();
+            releasedPointer = true;
+        }
+
+        if (!releasedPointer
+            && (Inputs.Actions[Inputs.NavBack].pressedDown || Inputs.Actions[Inputs.Exit].pressedDown)
             && de_NavBackRequest?.Invoke() != false)
             RequestClose();
 
@@ -178,9 +208,21 @@ public class Engine : IDisposable {
 
         Time.isPaused = EngineState == EngineStates.Paused;
         Audio.AudioManager.Instance?.SetPaused(Time.isPaused);
-        Time.Update(dt);
 
-        if (EngineState == EngineStates.Ready) {
+        /// Editing while paused needs a pointer. The pause may have come from the toolbar
+        /// button or a shortcut rather than from gameplay, so release it on the transition
+        /// only — doing it every frame fought the viewport camera, which hides the pointer
+        /// while orbiting, panning or dragging and left the cursor flickering.
+        if (isEditorLaunch && Time.isPaused && !wasPaused && !Inputs.isMouseVisible)
+            Inputs.MouseShow();
+        wasPaused = Time.isPaused;
+
+        /// Time advances by the simulated delta, not the raw frame delta: with a game
+        /// cap the editor may render several frames per gameplay tick.
+        double gameplayDelta = ResolveGameplayDelta(dt);
+        Time.Update(dt, gameplayDelta);
+
+        if (EngineState == EngineStates.Ready && 0d < gameplayDelta) {
             Time.accumulator += Time.deltaTime;
 
             Update();
@@ -195,16 +237,79 @@ public class Engine : IDisposable {
             }
             if (Time.fixedDeltaTime <= Time.accumulator) Time.accumulator = 0d;
         } else {
+            /// Paused, or a capped frame that skipped gameplay. Editor-side work
+            /// (camera, ImGui frame, always-update scripts) still runs every frame.
             de_UpdateAlways?.Invoke();
         }
 
+        Stats.LatencyAlways = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
         F3_Log();
+        Stats.LatencyF3 = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
 
+        Stats.LatencyToRender = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
         de_Render?.Invoke();
         LogFrameEnd();
 
         de_LateUpdate?.Invoke();
+        Stats.LatencyLate = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
+
+        Bench.Frame(dt);
+
+        WaitForFramePacing();
     }
+
+    /// <summary>
+    /// How much time this frame should simulate. Standalone builds sleep in
+    /// <see cref="WaitForFramePacing"/>, so the raw frame delta is the tick delta. The
+    /// editor never sleeps; the cap is applied by only running gameplay when a tick is
+    /// due, which keeps the editor UI responsive even at a 1 FPS game cap.
+    /// </summary>
+    private double ResolveGameplayDelta (double dt) {
+        if (EngineState != EngineStates.Ready || !isEditorLaunch || fpsMax <= 0d) {
+            /// Never carry time across a pause or an uncapped change.
+            gameplayPool = 0d;
+            return EngineState == EngineStates.Ready ? dt : 0d;
+        }
+
+        gameplayPool += dt;
+        double period = 1d/fpsMax;
+        if (gameplayPool < period) return 0d;
+
+        /// Carry the whole pool so game time tracks wall time at any render rate.
+        double delta = gameplayPool;
+        gameplayPool = 0d;
+        return delta;
+    }
+
+    /// <summary>Holds the end of the frame until the configured cap is reached.</summary>
+    private void WaitForFramePacing () {
+        /// The editor must never wait on the game cap.
+        if (isEditorLaunch || fpsMax <= 0d) {
+            sw_FramePacing.Restart();
+            return;
+        }
+
+        double remaining = 1d/fpsMax - sw_FramePacing.Elapsed.TotalSeconds;
+        if (0d < remaining) PreciseSleep(remaining);
+        sw_FramePacing.Restart();
+    }
+
+    /// <summary>
+    /// Sleeps for the bulk of the wait, then spins to the deadline: Thread.Sleep can
+    /// overshoot by a timer tick, which at high caps is several whole frames.
+    /// </summary>
+    private static void PreciseSleep (double seconds) {
+        long deadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(seconds*System.Diagnostics.Stopwatch.Frequency);
+
+        const double spinSeconds = 0.0015d;
+        double sleepSeconds = seconds - spinSeconds;
+        if (0d < sleepSeconds) System.Threading.Thread.Sleep((int)(sleepSeconds*1000d));
+
+        while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline)
+            System.Threading.Thread.SpinWait(64);
+    }
+
     void LogFrameEnd () {
         Stats.LatencyFull = (float)sw_LatencyUpdate.Elapsed.TotalMilliseconds;
         Stats.LatencyRender = Graphics.Renderer.Instance.Stats.Latency;
@@ -246,10 +351,13 @@ public class Engine : IDisposable {
     }
 
 
-    /// <summary>Frame cap for the window; 0 (or less) means no cap.</summary>
-    public static void SetFPSMax (double fpsMax) {
-        if (fpsMax < 0d) fpsMax = 0d;
-        Windows.Window.FramesPerSecond = fpsMax;
+    /// <summary>Frame cap in frames per second; 0 (or less) means no cap.</summary>
+    public static void SetFPSMax (double value) {
+        fpsMax = value < 0d ? 0d : value;
+        /// Pacing is done in Engine.OnUpdate, deliberately not by Silk's limiter: the
+        /// editor has to keep rendering while gameplay is throttled.
+        if (Windows.Window is not null)
+            Windows.Window.FramesPerSecond = 0d;
     }
 
 
@@ -287,7 +395,14 @@ public class Engine : IDisposable {
         Console.ResetColor();
     }
 
+    /// <summary>1 ms timer resolution — needed for a precise frame cap on Windows.</summary>
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint timeBeginPeriod (uint uMilliseconds);
+    [System.Runtime.InteropServices.DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint timeEndPeriod (uint uMilliseconds);
+
     public void Dispose () {
+        if (OperatingSystem.IsWindows()) timeEndPeriod(1);
         Audio.AudioManager.Instance?.Shutdown();
         Windows.Window?.Dispose();
     }
