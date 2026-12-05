@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using Engine;
 using Engine.Graphics;
 using Engine.Input;
 using static Engine.Input.Inputs;
@@ -95,6 +96,39 @@ public sealed class CameraEditor : Camera {
     [Hide] private float cameraDragStartY;
     [Hide] private bool isCameraDragging;
 
+    /// <summary>Ctrl+G follow: the camera keeps its offset to the selected object and
+    /// rides it as it moves/animated.</summary>
+    [Hide] private bool isFollowing;
+    [Hide] private Vector3 followLastPos;
+    public bool IsFollowing => isFollowing;
+
+    public void ToggleFollowSelected () {
+        if (Gizmos._gizmo_Selected.go_selected is null or { Destroyed: true }) {
+            isFollowing = false;
+            return;
+        }
+        isFollowing = !isFollowing;
+        if (isFollowing) followLastPos = Gizmos._gizmo_Selected.go_selected.Transform.Position;
+    }
+
+    private void FollowSelected () {
+        if (!isFollowing) return;
+        GameObject? go = Gizmos._gizmo_Selected.go_selected;
+        if (go is null or { Destroyed: true }) {
+            isFollowing = false;
+            return;
+        }
+        Vector3 pos = go.Transform.Position;
+        Vector3 delta = pos - followLastPos;
+        followLastPos = pos;
+        if (delta.LengthSquared() < 1e-12f) return;
+
+        cameraPos += delta;
+        cameraOrbitCenterPos += delta;
+        position = CameraPos;
+        isFocusing = false;
+    }
+
     [Hide] private bool isFocusing;
     [Hide] private Vector3 focusTargetCameraPos;
     [Hide] private Vector3 focusTargetOrbitCenterPos;
@@ -153,6 +187,8 @@ public sealed class CameraEditor : Camera {
         /// MouseShow, which would release the game's mouse lock whenever the scene
         /// view happened to be hovered.
         if (Engine.Engine.Instance.EngineState == EngineStates.Ready) return;
+
+        FollowSelected();
 
         float baseSpeed = Inputs.Actions[Shift].pressed ? _cameraSpeedShift : _cameraSpeed;
         Vector3 cameraPosDelta = Vector3.Zero;
@@ -283,14 +319,17 @@ public sealed class CameraEditor : Camera {
         /// Smoothly glide toward the focus target
         focusing();
         
-        /// Move
-        if (Inputs.Actions[MoveForward].pressed) cameraPosDelta += forward;
-        if (Inputs.Actions[MoveBack].pressed) cameraPosDelta += -forward;
-        if (Inputs.Actions[MoveRight].pressed) cameraPosDelta += right;
-        if (Inputs.Actions[MoveLeft].pressed) cameraPosDelta += -right;
-        if (Inputs.Actions[MoveUp].pressed) cameraPosDelta += up;
-        if (Inputs.Actions[MoveDown].pressed) cameraPosDelta += -up;
-        move();
+        /// Move. Ctrl chords belong to editor shortcuts (Ctrl+S saves, Ctrl+Z undoes);
+        /// WASD must not also fly the camera while a modifier is held.
+        if (!Inputs.Actions[Inputs.Ctrl].pressed) {
+            if (Inputs.Actions[MoveForward].pressed) cameraPosDelta += forward;
+            if (Inputs.Actions[MoveBack].pressed) cameraPosDelta += -forward;
+            if (Inputs.Actions[MoveRight].pressed) cameraPosDelta += right;
+            if (Inputs.Actions[MoveLeft].pressed) cameraPosDelta += -right;
+            if (Inputs.Actions[MoveUp].pressed) cameraPosDelta += up;
+            if (Inputs.Actions[MoveDown].pressed) cameraPosDelta += -up;
+            move();
+        }
 
         void focusing () {
             if (isFocusing) {

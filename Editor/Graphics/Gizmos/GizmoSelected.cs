@@ -75,6 +75,9 @@ public class GizmoSelected : IDisposable {
     public SelectedRotationGizmoMode selectedRotationOverMode;
     public SelectedScaleGizmoMode selectedScaleOverMode;
     private Vector3 quadXYPos;
+    private Vector3 quadXZLocal;
+    private Vector3 quadXYLocal;
+    private Vector3 quadYZLocal;
     private Vector3 quadXZPos;
     private Vector3 quadYZPos;
     private Matrix4x4 quadXYBasis;
@@ -146,6 +149,10 @@ public class GizmoSelected : IDisposable {
                 Vector3 quadXYOffset = signRight*gizmoRight*0.5f + signUp*gizmoUp*0.5f;
                 Vector3 quadXZOffset = signRight*gizmoRight*0.5f + signFront*gizmoForward*0.5f;
                 Vector3 quadYZOffset = signUp*gizmoUp*0.5f + signFront*gizmoForward*0.5f;
+
+                quadXYLocal = quadXYOffset;
+                quadXZLocal = quadXZOffset;
+                quadYZLocal = quadYZOffset;
 
                 /// Plane XY, Normal = forward
                 quadXYBasis = BasisToWorld(gizmoRight, gizmoForward, gizmoUp);
@@ -391,16 +398,17 @@ public class GizmoSelected : IDisposable {
         shader.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
         shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
 
-        /// Quads
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.XY || selectedPositionOverMode == SelectedPositionGizmoMode.XY;
-        drawQuad(quadXYPos, quadXYBasis, selectedPositionOverMode == SelectedPositionGizmoMode.XY ? Constants.blueLight : Constants.blue);
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.XZ || selectedPositionOverMode == SelectedPositionGizmoMode.XZ;
-        drawQuad(quadXZPos, quadXZBasis, selectedPositionOverMode == SelectedPositionGizmoMode.XZ ? Constants.greenLight : Constants.green);
-        isColorSelected = selectedPositionMode == SelectedPositionGizmoMode.YZ || selectedPositionOverMode == SelectedPositionGizmoMode.YZ;
-        drawQuad(quadYZPos, quadYZBasis, selectedPositionOverMode == SelectedPositionGizmoMode.YZ ? Constants.redLight : Constants.red);
+        /// Quads are anchored at the transform's *current* position, not the position
+        /// cached when the gizmo handlers ran: a moving (animated) object is teleported
+        /// by an active drag after that snapshot, and the old cached positions made the
+        /// plane handles lag behind the axis arrows, which read the live transform.
+        float quadExtent = _dist*_squareSize;
+        drawQuad(_objPos + quadExtent*quadXYLocal, quadXYBasis, selectedPositionOverMode == SelectedPositionGizmoMode.XY ? Constants.blueLight : Constants.blue);
+        drawQuad(_objPos + quadExtent*quadXZLocal, quadXZBasis, selectedPositionOverMode == SelectedPositionGizmoMode.XZ ? Constants.greenLight : Constants.green);
+        drawQuad(_objPos + quadExtent*quadYZLocal, quadYZBasis, selectedPositionOverMode == SelectedPositionGizmoMode.YZ ? Constants.redLight : Constants.red);
 
         void drawQuad (Vector3 pos, Matrix4x4 basis, Vector3 color) {
-            Matrix4x4 m4x4_selected = Matrix4x4.CreateScale(quadScale)*basis*Matrix4x4.CreateTranslation(pos);
+            Matrix4x4 m4x4_selected = Matrix4x4.CreateScale(quadExtent)*basis*Matrix4x4.CreateTranslation(pos);
             shader.SetMatrix4x4(uModel, m4x4_selected);
             shader.SetVector3(uColor, color);
             shader.SetFloat(uAlpha, _alphaPlanes);

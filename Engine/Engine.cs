@@ -196,7 +196,13 @@ public class Engine : IDisposable {
             releasedPointer = true;
         }
 
-        if (!releasedPointer
+        /// Playing with a free pointer means the game does not own the editor: Escape is
+        /// only the release gesture, never a quit request (Unity behavior).
+        bool editorPlayHasFreePointer = isEditorLaunch
+            && EngineState == EngineStates.Ready
+            && Inputs.isMouseVisible;
+
+        if (!releasedPointer && !editorPlayHasFreePointer
             && (Inputs.Actions[Inputs.NavBack].pressedDown || Inputs.Actions[Inputs.Exit].pressedDown)
             && de_NavBackRequest?.Invoke() != false)
             RequestClose();
@@ -214,6 +220,11 @@ public class Engine : IDisposable {
         /// only — doing it every frame fought the viewport camera, which hides the pointer
         /// while orbiting, panning or dragging and left the cursor flickering.
         if (isEditorLaunch && Time.isPaused && !wasPaused && !Inputs.isMouseVisible)
+            Inputs.MouseShow();
+
+        /// Entering play never grabs the pointer either: clicking the game view does
+        /// that. Starting the game keeps the editor usable, like hovering Unity's Game view.
+        if (isEditorLaunch && wasPaused && EngineState == EngineStates.Ready)
             Inputs.MouseShow();
         wasPaused = Time.isPaused;
 

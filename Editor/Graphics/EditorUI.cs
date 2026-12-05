@@ -48,6 +48,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         RegisterTypes();
 
         EditorPreferences.Load();
+        EditorShortcuts.Load();
         EditorPreferences.ApplyRendering();
         ApplyPreferredFont();
     }
@@ -121,7 +122,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         UpdateMouseWrapping();
 
         ImGUI.Update((float)Time.unscaledDeltaTime);
-        HandleEditorShortcuts();
+        EditorShortcuts.Update();
 
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
@@ -272,6 +273,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         DrawSceneChangeConfirmation();
         DrawSaveError();
         ScriptCreator.Draw();
+        DrawShortcutsWindow();
 
         uint dockspaceId = ImGui.GetID("MainDockspace");
         DrawDockHost(dockspaceId);
@@ -437,7 +439,8 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         AutoClosePopup("##ToolMenu");
 
         /// Intentionally empty for now — the menu exists so tools have a home later.
-        ImGui.MenuItem("No tools yet", null, false, false);
+        if (ImGui.MenuItem("Shortcuts..."))
+            _showShortcuts = true;
 
         ImGui.EndPopup();
         PopPopupStyle();
@@ -636,7 +639,15 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.EndPopup();
     }
 
-    private bool SaveScene () {
+    private static bool MaterialValuesChanged (Material material, Dictionary<string, object>? before) {
+        if (before is null) return material.uniforms.Count > 0;
+        if (material.uniforms.Count != before.Count) return true;
+        foreach (KeyValuePair<string, object> kv in material.uniforms)
+            if (!before.TryGetValue(kv.Key, out object? old) || !Equals(old, kv.Value)) return true;
+        return false;
+    }
+
+    public bool SaveScene () {
         try {
             SceneManager.Instance.ActiveSceneSave();
             _saveError = null;
@@ -1129,7 +1140,14 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
             case Material mat:
                 if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen, label)) {
+                    /// The drawer writes uniform dictionary values directly (through the
+                    /// raw Dictionary branch), bypassing Material.Set and its Dirty flag.
+                    /// Snapshot around the draw and flag the material when anything moved,
+                    /// otherwise Material.Apply's cache keeps the old GPU values.
+                    Dictionary<string, object>? before = mat.uniforms.Count > 0
+                        ? new Dictionary<string, object>(mat.uniforms) : null;
                     DrawObject(mat);
+                    if (MaterialValuesChanged(mat, before)) mat.Dirty = true;
                     ImGui.TreePop();
                 }
                 break;
@@ -1296,27 +1314,64 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         return _sceneAvail;
     }
 
-    private void HandleEditorShortcuts () {
-        ImGuiIOPtr io = ImGui.GetIO();
-        bool controlDown = WindowInput.GetKey(Keys.LeftControl) || WindowInput.GetKey(Keys.RightControl);
-        if (controlDown && WindowInput.GetKeyDown(Keys.S)) {
-            SaveScene();
+    /// <summary>
+    /// Draws the rebindable shortcut table. Opened from Tools > Shortcuts; bindings are
+    /// applied on Enter and saved with the Save button (Ctrl+S style chords are accepted
+    /// while typing too, so the table itself is editable without firing them).
+    /// </summary>
+    private void DrawShortcutsWindow () {
+        if (!_showShortcuts) return;
+
+        ImGui.SetNextWindowSize(new Vector2(520f, 0f), ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowPos(new Vector2(220f, 140f), ImGuiCond.FirstUseEver);
+        if (!ImGui.Begin("Shortcuts", ref _showShortcuts, ImGuiWindowFlags.NoCollapse)) {
+            ImGui.End();
             return;
         }
-        if (controlDown || io.WantTextInput || ImGui.IsAnyItemActive()) return;
 
-        /// Only reached without a focused widget, so typing keeps ImGui's own text undo.
-        if (WindowInput.GetKeyDown(Keys.Z))
-            EditorHistory.Undo();
-        else if (WindowInput.GetKeyDown(Keys.Y))
-            EditorHistory.Redo();
-        else if (WindowInput.GetKeyDown(Keys.Alpha1))
-            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Position);
-        else if (WindowInput.GetKeyDown(Keys.Alpha2))
-            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Rotation);
-        else if (WindowInput.GetKeyDown(Keys.Alpha3))
-            Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Scale);
+        ImGui.TextDisabled("Chords: Ctrl+Shift+Z, Alt+F, F. Enter applies a binding.");
+        ImGui.Separator();
+
+        if (ImGui.BeginTable("##shortcutTable", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.RowBg)) {
+            ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthStretch, 0.55f);
+            ImGui.TableSetupColumn("Binding", ImGuiTableColumnFlags.WidthStretch, 0.45f);
+            ImGui.TableHeadersRow();
+
+            foreach (EditorShortcuts.Entry entry in EditorShortcuts.Entries) {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(entry.Name);
+
+                ImGui.TableNextColumn();
+                ImGui.PushID(entry.Name);
+                string binding = entry.Binding;
+                ImGui.SetNextItemWidth(-1f);
+                bool apply = ImGui.InputText("##binding", ref binding, 64,
+                    ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.AutoSelectAll);
+                /// A bound key that is currently held would be re-applied every frame while
+                /// the field is focused; only commit on Enter.
+                if (apply && !string.IsNullOrWhiteSpace(binding)) {
+                    entry.Binding = binding;
+                    entry.Parse();
+                    if (entry.Key == Keys.None) {
+                        Log.log($"Shortcut '{entry.Name}': '{binding}' is not a key chord", LogType.warning);
+                    } else {
+                        EditorShortcuts.Save();
+                    }
+                }
+                ImGui.PopID();
+            }
+            ImGui.EndTable();
+        }
+
+        ImGui.Separator();
+        if (ImGui.Button("Reset Defaults")) EditorShortcuts.ResetDefaults();
+        ImGui.SameLine();
+        ImGui.TextDisabled("Saved to Data/EditorShortcuts.json");
+        ImGui.End();
     }
+    private static bool _showShortcuts;
 
     /// Mouse position remapped into Scene FBO pixel space, or null if outside the panel
     public void UpdateInput () {
