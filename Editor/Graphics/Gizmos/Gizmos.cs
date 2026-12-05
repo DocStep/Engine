@@ -21,10 +21,6 @@ public static class Gizmos {
             EditorHistory.Clear();
         };
 
-        _sh_Outline = new Shader("src/Shaders/Gizmos/Outline_Vertex.shader", 
-            "src/Shaders/Gizmos/Outline_Fragment.shader", "Outline", isLit: false);
-        _sh_Outline.SetVector3(uColor, Constants.cyan);
-
         //_sh_DepthClear = new Graphics.Shader(Assets.LoadText("src/Shaders/DepthClear_Vertex.shader"),
         //Assets.LoadText("src/Shaders/DepthClear_Fragment.shader"), "DepthClear");
 
@@ -126,7 +122,6 @@ public static class Gizmos {
     public readonly static Shader _sh_GizmoGrid = null!;
     public readonly static Shader _sh_GizmoAxis = null!;
     public readonly static Shader _sh_GizmoAxisLine = null!;
-    public readonly static Shader _sh_Outline = null!;
     //public readonly static Graphics.Shader _sh_DepthClear = null!;
 
     public readonly static Material _mat_GizmoGrid = null!;
@@ -340,7 +335,6 @@ public static class Gizmos {
 
         _sh_GizmoGrid.Dispose();
         _sh_GizmoAxis.Dispose();
-        _sh_Outline.Dispose();
     }
 
 }

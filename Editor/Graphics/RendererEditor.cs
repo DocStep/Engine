@@ -38,7 +38,37 @@ public class RendererEditor : Renderer {
             },
         };
         GamePostProcess.Effects.Add(new PostProcessPass(_mat_Fxaa) { Ldr = true, });
+
+        /// Selection outline: drawn as a screen-space pass, never as a grown copy of the mesh.
+        /// The mask pass renders the selected meshes into an R8 coverage target after the
+        /// scene; this LDR effect dilates that coverage and composites the ring over the
+        /// tonemapped image, so the outline keeps a constant pixel width and follows the
+        /// visible silhouette of any shape (flat planes included).
+        _sh_SelectionMask = new Shader("src/Shaders/Gizmos/SelectionMask_Vertex.shader",
+            "src/Shaders/Gizmos/SelectionMask_Fragment.shader", "SelectionMask", isLit: false);
+        _sh_SelectionOutline = new Shader("src/Shaders/PostProcessing/Fullscreen_Vertex.shader",
+            "src/Shaders/PostProcessing/SelectionOutline_Fragment.shader", "SelectionOutline", isLit: false);
+        _mat_SelectionOutline = new Material(_sh_SelectionOutline);
+        _mat_SelectionOutline.SetVector3(uColor, Constants.cyan);
+        _mat_SelectionOutline.SetFloat(uAlpha, 1f);
+        _mat_SelectionOutline.SetFloat("uThickness", 3f);
+        _selectionOutlinePass = new PostProcessPass(_mat_SelectionOutline) {
+            Ldr = true,
+            OnApply = shader => {
+                shader.SetInt("uSelectionMask", 3);
+                Renderer.GL.ActiveTexture(TextureUnit.Texture3);
+                Renderer.GL.BindTexture(TextureTarget.Texture2D, PostProcess.SelectionMaskTexture);
+                Vector2 size = PostProcess.PassSize;
+                shader.SetVector2("uInvResolution", 1f/size.X, 1f/size.Y);
+            },
+        };
+        PostProcess.Effects.Add(_selectionOutlinePass);
     }
+
+    Shader _sh_SelectionMask = null!;
+    Shader _sh_SelectionOutline = null!;
+    Material _mat_SelectionOutline = null!;
+    PostProcessPass _selectionOutlinePass = null!;
 
     /// <summary>Final texture of the game-camera view.</summary>
     public uint GameViewTexture => GamePostProcess.OutputTexture;
@@ -71,9 +101,55 @@ public class RendererEditor : Renderer {
         }
     }
 
+    /// <summary>
+    /// Coverage mask of the selected meshes, drawn after the transparent pass against the scene
+    /// depth so occluded pixels drop out. Secondary views (game tab, prefab preview) have no
+    /// selection, and the outline effect must not tint their images.
+    /// </summary>
+    protected override void DrawSelectionMask (PostProcessStack stack) {
+        if (!ReferenceEquals(stack, PostProcess)) return;
+
+        List<GameObject> selection = Gizmos._gizmo_Selected.selection;
+        bool any = Constants.drawGizmos && Gizmos.drawSelected && HasSelectedMesh(selection);
+        _selectionOutlinePass.Enabled = any;
+        if (!any) return;
+
+        stack.BeginSelectionMask(depthTest: true);
+        _sh_SelectionMask.Use();
+        _sh_SelectionMask.SetMatrix4x4(uView, m4x4_View);
+        _sh_SelectionMask.SetMatrix4x4(uProjection, m4x4_Projection);
+
+        for (int i = 0; i < selection.Count; i++) {
+            GameObject go = selection[i];
+            if (!IsRenderedSelection(go)) continue;
+            MeshComponent meshComp = go.GetComponent<MeshComponent>()!;
+            _sh_SelectionMask.SetMatrix4x4(uModel, meshComp.gameObject.Transform.GetWorldMatrix());
+            meshComp.Mesh!.Draw();
+        }
+
+        stack.EndSelectionMask();
+        state.Reset(); /// The mask pass bound its own shader; the cache is stale.
+    }
+
+    static bool HasSelectedMesh (List<GameObject> selection) {
+        for (int i = 0; i < selection.Count; i++)
+            if (IsRenderedSelection(selection[i])) return true;
+        return false;
+    }
+
+    /// <summary>Only objects the scene pass actually drew get a mask (and thus an outline).</summary>
+    static bool IsRenderedSelection (GameObject go) {
+        if (go is null or { Destroyed: true }) return false;
+        if (!go.IsActiveInHierarchy) return false;
+        MeshComponent? meshComp = go.GetComponent<MeshComponent>();
+        return meshComp is { Enabled: true, Mesh: not null, };
+    }
+
     protected override void Dispose () {
         base.Dispose();
         GamePostProcess.Dispose();
+        _sh_SelectionMask.Dispose();
+        _sh_SelectionOutline.Dispose();
     }
 
     void DrawComponentGizmos () => ComponentsGizmo.DrawAll(ComponentsManager.Instance.Components);

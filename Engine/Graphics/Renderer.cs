@@ -294,6 +294,10 @@ public class Renderer {
         DrawTransparents();
         FrameProfiler.End(FrameProfiler.Stage.Transparent, stage);
 
+        /// Editor selection coverage is drawn behind the scene (depth-tested, not written),
+        /// so the post chain can dilate it into an outline. No-op in the base renderer.
+        DrawSelectionMask(stack);
+
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
         if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
         else stack.ClearBloom();
@@ -336,6 +340,10 @@ public class Renderer {
         FrameProfiler.End(FrameProfiler.Stage.Opaque, stage);
 
         state.Reset(); /// RayTracer changed GL state behind the cache
+        /// The tracer resolved its hit depths into the scene depth texture, so the mask pass
+        /// culls occluded selection pixels here exactly like in the raster path.
+        DrawSelectionMask(stack);
+
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
         if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
         else stack.ClearBloom();
@@ -415,6 +423,13 @@ public class Renderer {
 
     /// <summary>Extra views (editor game view) render after the primary one; overhead is zero otherwise.</summary>
     protected virtual void RenderAdditionalViews () { }
+
+    /// <summary>
+    /// Editor views draw a coverage mask of the current selection here — after the scene and
+    /// before post — so the outline effect can consume it as an extra texture in the chain.
+    /// The base renderer has no selection, so this is a no-op.
+    /// </summary>
+    protected virtual void DrawSelectionMask (PostProcessStack stack) { }
     public void ClearFrame () {
         gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit | ClearBufferMask.StencilBufferBit);
     }

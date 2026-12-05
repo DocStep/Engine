@@ -49,8 +49,6 @@ public class GizmoSelected : IDisposable {
     private const float _axisLength = 0.2f;
     private const float _arrowHeadSize = 0.03f;
     private const float _axisRadius = 0.02f;
-    /// <summary>Selection outline width in pixels, constant regardless of distance or scale.</summary>
-    private const float OutlinePixels = 6f;
     private const float _alpha = 0.8f;
     private const float _alphaPlanes = 0.5f;
 
@@ -360,7 +358,9 @@ public class GizmoSelected : IDisposable {
         shader.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
         shader.SetVector3(uViewPos, Renderer.Instance.Camera.CameraPos);
 
-        DrawOutline();
+        /// Mesh selections are outlined by the post-process pass (RendererEditor.DrawSelectionMask);
+        /// UI selections still need a screen-space rectangle here.
+        DrawRectOutline();
         GL.Disable(EnableCap.DepthTest);
         GL.DepthMask(false);
         try {
@@ -701,67 +701,15 @@ public class GizmoSelected : IDisposable {
         return MathF.Max(MathF.Abs(depth), 0.05f);
     }
 
-    private void DrawOutline () {
+    /// <summary>Screen-space rectangle for UI selections; meshes are outlined in post.</summary>
+    private void DrawRectOutline () {
         if (Renderer.Instance.Camera is null) return;
         if (go_selected is null) return;
+        if (go_selected.GetComponent<MeshComponent>() is not null) return;
 
-        MeshComponent? meshComp = go_selected.GetComponent<MeshComponent>();
-        if (meshComp is null) {
-            Engine.Graphics.UI.RectTransform? rect = go_selected.GetComponent<Engine.Graphics.UI.RectTransform>();
-            if (rect is not null)
-                RectDebugOutline.Draw(rect, Renderer.Instance.Width, Renderer.Instance.Height);
-            return;
-        }
-        if (meshComp.Mesh is null || meshComp.Material is null) return;
-
-        Mesh mesh = meshComp.Mesh;
-        Matrix4x4 model = meshComp.gameObject.Transform.GetWorldMatrix();
-        Vector3 worldCenter = Vector3.Transform((mesh.LocalAABB.Min + mesh.LocalAABB.Max)*0.5f, model);
-
-        /// The outline is an inverted hull: the same mesh grown outward by a constant
-        /// number of pixels, nudged slightly away from the camera and depth-tested without
-        /// writing. Inside the silhouette every hull fragment loses to the object already in
-        /// the depth buffer (or is simply coplanar and loses the Less test); past the
-        /// silhouette there is nothing in front of it, so only the ring shows. No stencil is
-        /// involved, which keeps it independent of the scene target's stencil contents.
-        try {
-            GL.Enable(EnableCap.DepthTest);
-            GL.DepthFunc(DepthFunction.Less);
-            GL.DepthMask(false);
-
-            /// Both faces: flat meshes (planes) have no back face to lean on. Closed meshes
-            /// are trimmed by the depth test anyway.
-            GL.Disable(EnableCap.CullFace);
-
-            ApplyOutlineShader(Gizmos._sh_Outline, model, worldCenter, OutlinePixels);
-            mesh.Draw();
-        } finally {
-            GL.CullFace(TriangleFace.Back);
-            GL.Enable(EnableCap.CullFace);
-
-            GL.ColorMask(true, true, true, true);
-
-            GL.DepthMask(true);
-            GL.DepthFunc(DepthFunction.Lequal);
-
-            GL.StencilMask(0xFF);
-
-            GL.Disable(EnableCap.StencilTest);
-        }
-    }
-
-    /// <summary>Binds the outline program; <paramref name="pixels"/> is the ring width in pixels.</summary>
-    private static void ApplyOutlineShader (Shader sh, Matrix4x4 model, Vector3 worldCenter, float pixels) {
-        sh.Use();
-        sh.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
-        sh.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
-        sh.SetMatrix4x4(uModel, model);
-        sh.SetVector3("uCenter", worldCenter);
-        sh.SetVector2("uResolution", Renderer.Instance.Width, Renderer.Instance.Height);
-        sh.SetFloat("uPixels", pixels);
-        sh.SetFloat("uDepthBias", 0.0002f);
-        sh.SetVector3(uColor, Constants.cyan);
-        sh.SetFloat(uAlpha, 1f);
+        Engine.Graphics.UI.RectTransform? rect = go_selected.GetComponent<Engine.Graphics.UI.RectTransform>();
+        if (rect is not null)
+            RectDebugOutline.Draw(rect, Renderer.Instance.Width, Renderer.Instance.Height);
     }
 
 

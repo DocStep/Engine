@@ -31,6 +31,14 @@ public class PostProcessStack : IDisposable {
 
     [Hide] uint _outputFbo, _outputColor, _outputDepth;
 
+    /// <summary>
+    /// Binary coverage mask of the editor selection (R8), drawn by RendererEditor between the
+    /// transparent pass and post. The outline effect dilates it into a ring, so the scene color
+    /// itself is never touched by the mask draw.
+    /// </summary>
+    [Hide] uint _maskFbo, _maskColor;
+    [Hide] public uint SelectionMaskTexture => _maskColor;
+
     /// <summary>Half/quarter-res AO targets; reused ping targets stay full-res for the effect chain</summary>
     [Hide] uint[] _aoFbo = new uint[2];
     [Hide] uint[] _aoColor = new uint[2];
@@ -326,6 +334,81 @@ public class PostProcessStack : IDisposable {
         return fbo;
     }
 
+    /// Coverage-only target: R8 with bilinear taps, sharing the scene depth texture so the mask
+    /// draw can reject selected pixels hidden behind other geometry.
+    uint CreateMaskFbo (int width, int height, uint depthTex, out uint colorTex) {
+        var gl = Renderer.GL;
+        uint fbo = gl.GenFramebuffer();
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, fbo);
+
+        colorTex = gl.GenTexture();
+        gl.BindTexture(TextureTarget.Texture2D, colorTex);
+        unsafe {
+            gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.R8,
+                (uint)width, (uint)height, 0, PixelFormat.Red, PixelType.UnsignedByte, null);
+        }
+        /// Linear taps give the dilation pass a soft edge; the mask itself is binary.
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Linear);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Linear);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)GLEnum.ClampToEdge);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)GLEnum.ClampToEdge);
+        gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+            TextureTarget.Texture2D, colorTex, 0);
+        SetDrawBuffer(fbo);
+
+        /// The same depth texture is attached to the scene FBO as well; legal as long as both
+        /// are never rendered to at the same time.
+        if (depthTex != 0) {
+            gl.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthStencilAttachment,
+                TextureTarget.Texture2D, depthTex, 0);
+        }
+
+        if (gl.CheckFramebufferStatus(FramebufferTarget.Framebuffer) != GLEnum.FramebufferComplete)
+            Log.log("PostProcess selection mask FBO incomplete");
+
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        return fbo;
+    }
+
+    /// <summary>
+    /// Binds the selection mask target and clears it. With <paramref name="depthTest"/> the mask
+    /// is tested against the view's scene depth (Lequal, no write), so selected pixels occluded
+    /// by other geometry stay out of the mask and the outline follows the visible silhouette.
+    /// </summary>
+    public void BeginSelectionMask (bool depthTest = true) {
+        /// Lazy: the base renderer never draws a selection mask, so packaged games and
+        /// secondary stacks must not pay for an extra full-resolution target every resize.
+        if (_maskFbo == 0)
+            _maskFbo = CreateMaskFbo(_width, _height, _sceneDepth, out _maskColor);
+
+        var gl = Renderer.GL;
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _maskFbo);
+        SetDrawBuffer(_maskFbo);
+        gl.Viewport(0, 0, (uint)_width, (uint)_height);
+        gl.Disable(EnableCap.ScissorTest);
+        gl.Disable(EnableCap.Blend);
+        gl.Disable(EnableCap.StencilTest);
+        gl.Disable(EnableCap.CullFace);
+        gl.ColorMask(true, true, true, true);
+        gl.DepthMask(true);
+        gl.ClearBuffer(GLEnum.Color, 0, new float[] { 0f, 0f, 0f, 0f });
+
+        gl.Enable(EnableCap.DepthTest);
+        /// No depth writes: the scene depth is the mask's input, not its output.
+        gl.DepthMask(depthTest ? false : true);
+        gl.DepthFunc(depthTest ? DepthFunction.Lequal : DepthFunction.Always);
+    }
+
+    public void EndSelectionMask () {
+        var gl = Renderer.GL;
+        gl.DepthMask(true);
+        gl.DepthFunc(DepthFunction.Lequal);
+        gl.Enable(EnableCap.DepthTest);
+        gl.Enable(EnableCap.CullFace);
+        gl.BindFramebuffer(FramebufferTarget.Framebuffer, _sceneFbo);
+        SetDrawBuffer(_sceneFbo);
+    }
+
     /// View-space normals, written by the geometry pass into ColorAttachment1
     void AttachNormal (uint fbo, int w, int h) {
         Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, fbo);
@@ -477,6 +560,11 @@ public class PostProcessStack : IDisposable {
 
 
     void DeleteTargets () {
+        DeleteFramebuffer(_maskFbo);
+        DeleteTexture(_maskColor);
+        _maskFbo = 0;
+        _maskColor = 0;
+
         DeleteFramebuffer(_sceneFbo);
         DeleteTexture(_sceneColor);
         DeleteTexture(_sceneDepth);
