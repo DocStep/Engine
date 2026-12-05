@@ -89,6 +89,11 @@ public class Engine : IDisposable {
         /// overshooting by the default ~15.6 ms tick (Thread.Sleep granularity).
         if (OperatingSystem.IsWindows()) timeBeginPeriod(1);
         Log.Init();
+        /// A debugger switches the JIT to debuggable code and routes console output through
+        /// the IDE, which can slow startup and frame rate several-fold. One line here saves
+        /// the "the engine is slow when launched from Visual Studio" investigation.
+        if (System.Diagnostics.Debugger.IsAttached)
+            Log.log("Debugger attached: managed code runs unoptimized. Use Start Without Debugging (Ctrl+F5) or a Release build to measure real performance.", LogType.warning);
         Log.log($"========== Run ==========", LogType.system);
         Log.log($"===== Utils Layer =====", LogType.system);
         Time.Init();

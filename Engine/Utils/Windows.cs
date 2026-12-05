@@ -29,12 +29,19 @@ public static class Windows {
 
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
+        /// The window starts hidden and is shown once the first frame is already in the back
+        /// buffer (see UpdateAlways): showing it on Load left the user staring at an empty
+        /// frame, then a black one, while the renderer and the start scene initialized.
+        /// ENGINE_WINDOW_EARLY=1 restores the old show-on-load behavior.
         options.IsVisible = false;
         Window = Silk.NET.Windowing.Window.Create(options);
         Window.Load += () => {
             SetWindowIcon();
             WinLib.SetDarkTitleBar(Window);
-            Window.IsVisible = true;
+            if (Environment.GetEnvironmentVariable("ENGINE_WINDOW_EARLY") == "1") {
+                _shown = true;
+                Window.IsVisible = true;
+            }
         };
 
         Silk.NET.Windowing.IMonitor monitor = Silk.NET.Windowing.Monitor.GetMainMonitor(Window);
@@ -82,7 +89,20 @@ public static class Windows {
     }
 
 
+    private static bool _shown;
+    private static int _framesUntilShow = 2;
+
     private static void UpdateAlways () {
+        /// Show on the second frame, i.e. after the first frame has been drawn and swapped:
+        /// the user never sees an empty or black window during startup.
+        if (!_shown) {
+            _framesUntilShow--;
+            if (_framesUntilShow <= 0) {
+                _shown = true;
+                Window.IsVisible = true;
+            }
+        }
+
 /// Apply the size/position requested last frame
         if (applyPending) {
             Window.Size = pendingSize;
