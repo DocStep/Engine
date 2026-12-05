@@ -77,6 +77,14 @@ public class RenderSettings {
     [ChangeStep(1)]
     public int RTSamples = 1;
 
+    /// <summary>
+    /// Keeps a full raster render underneath the traced image. Rays that miss every proxy
+    /// take the raster pixel, so unsupported/uncaptured geometry shows the normal renderer
+    /// instead of the black background. Costs one extra raster scene pass.
+    /// </summary>
+    [InspectorName("RT raster fallback")]
+    public bool RTRasterFallback = false;
+
     public RenderSettings () => ApplyEnvironmentOverrides();
 
     /// <summary>
@@ -106,6 +114,7 @@ public class RenderSettings {
             case "ambient": Mode = RenderMode.Ambient; break;
         }
         if (float.TryParse(Environment.GetEnvironmentVariable("ENGINE_RT_SCALE"), out float rtScale)) RTScale = Math.Clamp(rtScale, 0.25f, 1f);
+        if (Environment.GetEnvironmentVariable("ENGINE_RT_FALLBACK") is "1") RTRasterFallback = true;
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SCALE"), out int aoScale)) SsaoDownscale = Math.Clamp(aoScale, 1, 4);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SAMPLES"), out int aoSamples)) AOSamples = Math.Clamp(aoSamples, 4, 128);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_SHADOW"), out int shadow)) ShadowResolution = Math.Clamp(shadow, 256, 8192);

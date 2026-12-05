@@ -29,9 +29,16 @@ public sealed class RayTracer : IDisposable {
     /// <summary>Distinct albedo textures the tracer can sample; extras fall back to flat color.</summary>
     private const int MaxProxyTextures = 8;
     private readonly uint[] _proxyTextures = new uint[MaxProxyTextures];
+    /// <summary>Sampler unit of the optional raster fallback, past the per-frame proxy slots.</summary>
+    private const int FallbackTextureUnit = 10;
     private int _proxyTextureCount;
 
-    [Flags] private enum Primitive { Box = 0, Sphere = 1, Cylinder = 2, Torus = 3, Plane = 4 }
+    /// <summary>
+    /// Unknown meshes (models that are neither a built-in primitive nor name-matched) have no
+    /// analytic shape; they trace as a box fallback, or stay out of the trace when the raster
+    /// fallback toggle supplies their real pixels.
+    /// </summary>
+    [Flags] private enum Primitive { Box = 0, Sphere = 1, Cylinder = 2, Torus = 3, Plane = 4, Unknown = 5 }
 
     private readonly Shader _shader;
     private readonly Shader _resolveShader;
@@ -109,6 +116,10 @@ int ProxyTextureSlot (int index) {
     return slot < 0.0 ? -1 : int(slot + 0.5);
 }
 vec3 ProxyLocalSize (int index) { return ProxyField(index, 10).xyz; }
+/// 1 for materials drawn in the transparent pass: their texture alpha cuts or blends the ray.
+float ProxyTransparent (int index) { return ProxyField(index, 4).w; }
+/// Material opacity (`uAlpha`) for transparent proxies; 1 for everything else.
+float ProxyAlpha (int index) { return ProxyField(index, 10).w; }
 
 /// Albedo textures for proxies. GLSL 330 cannot index a sampler array dynamically, so the
 /// fixed slots are unrolled here; materials past the slot budget render with their flat color.
@@ -150,12 +161,15 @@ vec2 ProxyUV (int index, vec3 localPoint, vec3 localNormal) {
     }
     vec2 uv;
     if (kind == KIND_PLANE) {
-        uv = vec2((localPoint.x - minPoint.x)/size.x, (localPoint.z - minPoint.z)/size.z);
+        /// Mesh UVs run v = 0 at max z (the FBX importer flips V); without the same flip
+        /// here the traced plane shows its texture upside down. The raster path is the
+        /// reference for every projected UV.
+        uv = vec2((localPoint.x - minPoint.x)/size.x, 1.0 - (localPoint.z - minPoint.z)/size.z);
         return uv;
     }
     vec3 n = abs(localNormal);
     if (n.y >= n.x && n.y >= n.z)
-        uv = vec2((localPoint.x - minPoint.x)/size.x, (localPoint.z - minPoint.z)/size.z);
+        uv = vec2((localPoint.x - minPoint.x)/size.x, 1.0 - (localPoint.z - minPoint.z)/size.z);
     else if (n.x >= n.z)
         uv = vec2((localPoint.z - minPoint.z)/size.z, (localPoint.y - minPoint.y)/size.y);
     else
@@ -175,6 +189,13 @@ uniform int uDebug;
 uniform sampler2D uSkybox;
 uniform float uMaxReflectionLod;
 uniform float uSkyIntensity;
+
+/// Raster fallback: when the view keeps a raster render underneath, rays that see nothing
+/// take the raster pixel instead of the (often black) background — the "RT falls back to
+/// raster" toggle. Reflections always use the sky; only the camera ray samples this.
+uniform sampler2D uFallback;
+uniform int uUseFallback;
+vec2 gScreenUV = vec2(0.0);
 
 struct Ray { vec3 origin; vec3 direction; };
 
@@ -198,6 +219,8 @@ struct Hit {
     vec3 emissive;
     float smoothness;
     float metallic;
+    /// 1 for opaque materials; transparent proxies carry material alpha * texture alpha.
+    float alpha;
 };
 
 float Hash (vec2 p) {
@@ -403,6 +426,7 @@ Hit TraceScene (Ray ray) {
     best.emissive = vec3(0.0);
     best.smoothness = 0.0;
     best.metallic = 0.0;
+    best.alpha = 1.0;
 
     for (int i = 0; i < uObjectCount; i++) {
         if (ProxyMissed(ray, i)) continue;
@@ -425,7 +449,13 @@ Hit TraceScene (Ray ray) {
         if (!IntersectLocal(kind, ro, rd, center, extents, t, localNormal)) continue;
         vec3 localHit = ro + rd*t;
         t /= directionLength;
-        if (t <= EPS || t >= best.t) continue;
+        /// Ties go to the later proxy: the raster path draws with GL_LEQUAL, so a decal or
+        /// material tile lying exactly on another surface replaces it by draw order. The
+        /// offsets baked into decal meshes are far below depth-buffer precision but float32
+        /// rays resolve them, so anything within a relative epsilon also counts as a tie —
+        /// otherwise the multi-material plane traced as its black base sub-mesh everywhere.
+        if (t <= EPS) continue;
+        if (best.hit && t - best.t > 1e-5*max(t, 1.0)) continue;
 
         best.hit = true;
         best.t = t;
@@ -435,7 +465,13 @@ Hit TraceScene (Ray ray) {
         best.albedo = ProxyColor(i);
         /// Same combine as Lit3: albedo = uColor * texture sample.
         int textureSlot = ProxyTextureSlot(i);
-        if (textureSlot >= 0) best.albedo *= SampleProxyTexture(textureSlot, ProxyUV(i, localHit, localNormal)).rgb;
+        float texelAlpha = 1.0;
+        if (textureSlot >= 0) {
+            vec4 texel = SampleProxyTexture(textureSlot, ProxyUV(i, localHit, localNormal));
+            best.albedo *= texel.rgb;
+            texelAlpha = texel.a;
+        }
+        best.alpha = ProxyTransparent(i) > 0.5 ? clamp(ProxyAlpha(i)*texelAlpha, 0.0, 1.0) : 1.0;
         best.emissive = ProxyEmissive(i);
         best.smoothness = ProxySmoothness(i);
         best.metallic = ProxyMetallic(i);
@@ -459,7 +495,19 @@ bool Occluded (Ray ray) {
         vec3 rd = rawDirection/directionLength;
         float t;
         vec3 localNormal;
-        if (IntersectLocal(ProxyKind(i), ro, rd, center, extents, t, localNormal) && t > EPS) return true;
+        if (!IntersectLocal(ProxyKind(i), ro, rd, center, extents, t, localNormal) || t <= EPS) continue;
+
+        /// Transparent materials cast shadows only where they are actually opaque: sample the
+        /// texture alpha the same way the primary hit does, so the holes in a cut-out plane
+        /// let the sun through like the raster path's blended surface suggests.
+        if (ProxyTransparent(i) > 0.5) {
+            vec3 localHit = ro + rd*t;
+            int slot = ProxyTextureSlot(i);
+            float alpha = ProxyAlpha(i);
+            if (slot >= 0) alpha *= SampleProxyTexture(slot, ProxyUV(i, localHit, localNormal)).a;
+            if (alpha < 0.5) continue;
+        }
+        return true;
     }
     return false;
 }
@@ -508,13 +556,42 @@ vec3 Trace (Ray initialRay) {
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     Ray ray = initialRay;
+    bool primaryHitFound = false;
 
     for (int bounce = 0; bounce < 4; bounce++) {
         if (bounce >= uMaxBounces) break;
-        Hit hit = TraceScene(ray);
-        if (bounce == 0) gPrimaryHitT = hit.hit ? hit.t : -1.0;
-        if (!hit.hit) {
-            radiance += throughput*SkyColor(ray.direction);
+
+        /// Semi-transparent surfaces (the textured plane, glass) blend front to back before
+        /// the ray reaches an opaque surface. Fully transparent texels are simply skipped.
+        Hit hit;
+        bool missed = false;
+        for (int pass = 0; pass < 8; pass++) {
+            hit = TraceScene(ray);
+            if (!hit.hit) { missed = true; break; }
+            if (hit.alpha >= 0.999) break;
+
+            vec3 alphaNormal = hit.normal;
+            if (dot(alphaNormal, ray.direction) > 0.0) alphaNormal = -alphaNormal;
+            radiance += throughput*Shade(hit, ray, alphaNormal)*hit.alpha;
+            throughput *= (1.0 - hit.alpha);
+            if (max(throughput.r, max(throughput.g, throughput.b)) < 0.02) { missed = true; break; }
+            /// Step past the surface without treating it as a reflection bounce.
+            ray = Ray(hit.position + ray.direction*EPS*4.0, ray.direction);
+        }
+        /// A stack of transparent surfaces that never reaches an opaque one behaves like a miss.
+        if (!missed && hit.alpha < 0.999) missed = true;
+
+        /// Only opaque hits write depth: raster transparents have DepthWrite off, so gizmos
+        /// stay visible through them in both render paths.
+        if (bounce == 0 && !missed && !primaryHitFound) {
+            gPrimaryHitT = hit.t;
+            primaryHitFound = true;
+        }
+        if (missed) {
+            if (bounce == 0 && uUseFallback == 1)
+                radiance += throughput*textureLod(uFallback, gScreenUV, 0.0).rgb;
+            else
+                radiance += throughput*SkyColor(ray.direction);
             break;
         }
 
@@ -655,11 +732,16 @@ void main () {
             _shader.SetInt("uProxyTex" + i, 2 + i);
     }
 
-    public void Render (PostProcessStack stack, IReadOnlyList<RenderData> items, int itemLimit, int width, int height, RenderSettings settings) {
+    /// <param name="fallbackTexture">Optional raster scene color drawn underneath this frame;
+    /// rays that miss the proxy scene take that pixel instead of the background. 0 = sky.</param>
+    public void Render (PostProcessStack stack, IReadOnlyList<RenderData> items, int itemLimit, int width, int height, RenderSettings settings, uint fallbackTexture = 0) {
         if (width <= 0 || height <= 0) return;
 
         EnsureTargets(width, height, settings.RTScale);
-        int objectCount = CollectProxies(items, itemLimit);
+        /// With the raster fallback underneath, models the tracer can only approximate as a
+        /// box step out of the proxy scene: the ray passes through and the fallback shows
+        /// their real rendering instead of a black box.
+        int objectCount = CollectProxies(items, itemLimit, settings.RTRasterFallback);
 
         GL gl = Renderer.GL;
         gl.Disable(EnableCap.DepthTest);
@@ -734,6 +816,13 @@ void main () {
             gl.ActiveTexture((TextureUnit)((int)TextureUnit.Texture2 + i));
             gl.BindTexture(TextureTarget.Texture2D, _proxyTextures[i]);
         }
+
+        /// Raster fallback (unit 10 is past the proxy slot range). Binding 0 still samples
+        /// black, but the shader only reads it when the toggle is on.
+        gl.ActiveTexture((TextureUnit)((int)TextureUnit.Texture0 + FallbackTextureUnit));
+        gl.BindTexture(TextureTarget.Texture2D, fallbackTexture);
+        _shader.SetInt("uFallback", FallbackTextureUnit);
+        _shader.SetInt("uUseFallback", fallbackTexture != 0 ? 1 : 0);
         gl.ActiveTexture(TextureUnit.Texture0);
 
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, _fbo);
@@ -769,6 +858,9 @@ void main () {
         gl.BindVertexArray(0);
         gl.DepthMask(false);
         gl.Disable(EnableCap.DepthTest);
+        /// The resolve wrote depth with "always pass"; restore the engine-wide default or the
+        /// gizmo pass inherits "always" and draws the grid and axes through every object (RT only).
+        gl.DepthFunc(DepthFunction.Lequal);
 
         Renderer.Instance.Stats.DrawCalls += 2;
     }
@@ -821,7 +913,7 @@ void main () {
     }
 
     /// <summary>Fills the proxy arrays from the frame's render queue; returns the object count.</summary>
-    private int CollectProxies (IReadOnlyList<RenderData> items, int itemLimit) {
+    private int CollectProxies (IReadOnlyList<RenderData> items, int itemLimit, bool skipUnknown = false) {
         int count = 0;
         _proxyTextureCount = 0;
         int limit = ProxyOnly >= 0 ? Math.Min(itemLimit, items.Count) : Math.Min(Math.Min(itemLimit, items.Count), ProxyCap);
@@ -863,6 +955,8 @@ void main () {
             if (size.X <= 0f && size.Y <= 0f && size.Z <= 0f) continue;
 
             Primitive kind = Classify(mesh);
+            /// The raster fallback owns meshes with no analytic shape; leave the proxy out.
+            if (skipUnknown && kind == Primitive.Unknown) continue;
             Vector3 center = (bounds.Min + bounds.Max)*0.5f;
             Vector3 half = size*0.5f;
             Vector3 extents;
@@ -895,7 +989,8 @@ void main () {
             _proxyData[field + 0] = center.X;
             _proxyData[field + 1] = center.Y;
             _proxyData[field + 2] = center.Z;
-            _proxyData[field + 3] = (int)kind;
+            /// Unknown meshes trace as their box fallback when the raster fallback is off.
+            _proxyData[field + 3] = (int)(kind == Primitive.Unknown ? Primitive.Box : kind);
 
             _proxyData[field + 4] = extents.X;
             _proxyData[field + 5] = extents.Y;
@@ -913,10 +1008,15 @@ void main () {
             _proxyData[field + 14] = emissive.Z;
             _proxyData[field + 15] = worldRadius;
 
+            /// Transparent-pass materials blend in the tracer; the flag lives in the unused
+            /// w of the world-center texel.
+            bool transparent = material.Pass == RenderPass.Transparent;
+            float proxyAlpha = transparent ? Math.Clamp(material.Get(Shader.uAlpha, 1f), 0f, 1f) : 1f;
+
             _proxyData[field + 16] = worldCenter.X;
             _proxyData[field + 17] = worldCenter.Y;
             _proxyData[field + 18] = worldCenter.Z;
-            _proxyData[field + 19] = 0f;
+            _proxyData[field + 19] = transparent ? 1f : 0f;
 
             /// Rows, not columns: these sixteen floats are exactly what glUniformMatrix4fv
             /// would receive, which the shader reads back as columns.
@@ -946,7 +1046,7 @@ void main () {
             _proxyData[field + 40] = size.X;
             _proxyData[field + 41] = size.Y;
             _proxyData[field + 42] = size.Z;
-            _proxyData[field + 43] = 0f;
+            _proxyData[field + 43] = proxyAlpha;
 
             count++;
             if (count >= MaxObjects) break;
@@ -1020,7 +1120,8 @@ void main () {
         if (key.Contains("plane")) return Primitive.Plane;
         if (key.Contains("cylinder") || key.Contains("capsule") || key.Contains("cone")) return Primitive.Cylinder;
         if (key.Contains("torus") || key.Contains("ring")) return Primitive.Torus;
-        return Primitive.Box;
+        /// Not an analytic shape: traces as a box unless the raster fallback replaces it.
+        return Primitive.Unknown;
     }
 
     private void DisposeTargets () {

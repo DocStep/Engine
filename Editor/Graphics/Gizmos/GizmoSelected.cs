@@ -33,8 +33,6 @@ public class GizmoSelected : IDisposable {
 
     private readonly List<DragStart> dragStarts = new();
     //public MeshComponent? selectedMeshComp { get; private set; } = null;
-    private Mesh? mesh_outlined = null;
-    private Mesh? mesh_selectedLast = null;
     private UI.RectGizmo RectDebugOutline = null!;
     public SelectedGizmoMode selectedGizmoMode = SelectedGizmoMode.Position;
     public SelectedPositionGizmoMode selectedPositionMode;
@@ -51,7 +49,8 @@ public class GizmoSelected : IDisposable {
     private const float _axisLength = 0.2f;
     private const float _arrowHeadSize = 0.03f;
     private const float _axisRadius = 0.02f;
-    private const float _outlineWidth = 0.2f;
+    /// <summary>Selection outline width in pixels, constant regardless of distance or scale.</summary>
+    private const float OutlinePixels = 6f;
     private const float _alpha = 0.8f;
     private const float _alphaPlanes = 0.5f;
 
@@ -90,7 +89,6 @@ public class GizmoSelected : IDisposable {
     private Vector3 gizmoForward;
 
     public const string NormalMatrix = "uNormalMatrix";
-    public const string NormalOffset = "uNormalOffset";
 
 
     public void Draw () {
@@ -715,82 +713,55 @@ public class GizmoSelected : IDisposable {
             return;
         }
         if (meshComp.Mesh is null || meshComp.Material is null) return;
-        if (mesh_outlined is null) return;
 
+        Mesh mesh = meshComp.Mesh;
         Matrix4x4 model = meshComp.gameObject.Transform.GetWorldMatrix();
-        PrimitiveType primitiveType = meshComp.Mesh.Data is not null ? meshComp.Mesh.Data.PrimitiveType : default;
-        RenderData renderData = new RenderData() {
-            model = model,
-            mesh = LOD.GetLOD(meshComp.Mesh, Vector3.DistanceSquared(meshComp.gameObject.Transform.Position, Renderer.Instance.Camera.CameraPos)),
-            material = meshComp.Material,
-            primitiveType = primitiveType,
-        };
+        Vector3 worldCenter = Vector3.Transform((mesh.LocalAABB.Min + mesh.LocalAABB.Max)*0.5f, model);
 
+        /// The outline is an inverted hull: the same mesh grown outward by a constant
+        /// number of pixels, nudged slightly away from the camera and depth-tested without
+        /// writing. Inside the silhouette every hull fragment loses to the object already in
+        /// the depth buffer (or is simply coplanar and loses the Less test); past the
+        /// silhouette there is nothing in front of it, so only the ring shows. No stencil is
+        /// involved, which keeps it independent of the scene target's stencil contents.
         try {
-            GL.Enable(EnableCap.StencilTest);
             GL.Enable(EnableCap.DepthTest);
-            GL.Enable(EnableCap.CullFace);
-
-            // The scene target keeps depth/stencil across the post process passes.
-            // Start with a clean stencil for this selected object.
-            GL.StencilMask(0xFF);
-            GL.Clear(ClearBufferMask.StencilBufferBit);
-
-            /// Pass 1 - write object into stencil only
-            GL.ColorMask(false, false, false, false);
-
-            GL.DepthMask(false);
-            // Only mark visible fragments. Always writes stencil through the front
-            // surface when the camera is inside a mesh, producing a filled overlay.
             GL.DepthFunc(DepthFunction.Less);
-
-            GL.CullFace(TriangleFace.Back);
-
-            GL.StencilMask(0xFF);
-            GL.StencilFunc(StencilFunction.Always, 1, 0xFF);
-            GL.StencilOp(StencilOp.Keep, StencilOp.Keep, StencilOp.Replace);
-
-            Renderer.Instance.DrawRenderInfo(renderData);
-
-
-            /// Pass 2 - outline
-            GL.ColorMask(true, true, true, true);
-
             GL.DepthMask(false);
-            GL.DepthFunc(DepthFunction.Lequal);
 
-            GL.CullFace(TriangleFace.Front);
+            /// Both faces: flat meshes (planes) have no back face to lean on. Closed meshes
+            /// are trimmed by the depth test anyway.
+            GL.Disable(EnableCap.CullFace);
 
-            GL.StencilMask(0x00);
-            GL.StencilFunc(StencilFunction.Notequal, 1, 0xFF);
-
-            /// Outline thickness follows view depth so it stays even across the screen
-            float dist = ViewDistance(renderData.model.Translation);
-
-            //Matrix4x4.Decompose(renderInfo.model, out _, out Quaternion rotation, out Vector3 position);
-            //Matrix4x4 outlineModel = Matrix4x4.CreateFromQuaternion(rotation)*Matrix4x4.CreateTranslation(position);
-
-            Shader sh_Outline = Gizmos._sh_Outline;
-            sh_Outline.Use();
-            sh_Outline.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
-            sh_Outline.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
-            sh_Outline.SetMatrix4x4(uModel, renderData.model);
-            sh_Outline.SetFloat(NormalOffset, 0.01f*dist*_outlineWidth);
-            sh_Outline.SetVector3(uColor, Constants.cyan);
-            sh_Outline.SetFloat(uAlpha, 1f);
-            mesh_outlined.Draw();
+            ApplyOutlineShader(Gizmos._sh_Outline, model, worldCenter, OutlinePixels);
+            mesh.Draw();
         } finally {
             GL.CullFace(TriangleFace.Back);
+            GL.Enable(EnableCap.CullFace);
 
             GL.ColorMask(true, true, true, true);
 
             GL.DepthMask(true);
-            GL.DepthFunc(DepthFunction.Less);
+            GL.DepthFunc(DepthFunction.Lequal);
 
             GL.StencilMask(0xFF);
 
             GL.Disable(EnableCap.StencilTest);
         }
+    }
+
+    /// <summary>Binds the outline program; <paramref name="pixels"/> is the ring width in pixels.</summary>
+    private static void ApplyOutlineShader (Shader sh, Matrix4x4 model, Vector3 worldCenter, float pixels) {
+        sh.Use();
+        sh.SetMatrix4x4(uView, Renderer.Instance.m4x4_View);
+        sh.SetMatrix4x4(uProjection, Renderer.Instance.m4x4_Projection);
+        sh.SetMatrix4x4(uModel, model);
+        sh.SetVector3("uCenter", worldCenter);
+        sh.SetVector2("uResolution", Renderer.Instance.Width, Renderer.Instance.Height);
+        sh.SetFloat("uPixels", pixels);
+        sh.SetFloat("uDepthBias", 0.0002f);
+        sh.SetVector3(uColor, Constants.cyan);
+        sh.SetFloat(uAlpha, 1f);
     }
 
 
@@ -911,37 +882,11 @@ public class GizmoSelected : IDisposable {
         return false;
     }
 
-    /// <summary>Sets the gizmo anchor object and rebuilds its outline mesh.</summary>
-    private void ApplyPrimary (GameObject? go) {
-        go_selected = go;
-        if (go is null) {
-            mesh_selectedLast = null;
-            RebuildOutlineMesh(null);
-            return;
-        }
-
-        Mesh? mesh = go.GetComponent<MeshComponent>()?.Mesh;
-        if (mesh == mesh_selectedLast) return; // already built, nothing changed
-
-        mesh_selectedLast = mesh;
-        RebuildOutlineMesh(mesh);
-    }
-
-    private void RebuildOutlineMesh (Mesh? mesh) {
-        mesh_outlined?.Dispose();
-        mesh_outlined = null;
-
-        if (mesh?.Data is null) return;
-
-        MeshData data = mesh.Data.Weld();
-        data.RecalculateOutlineNormals();
-        mesh_outlined = new Mesh(data);
-    }
+    /// <summary>Sets the gizmo anchor object.</summary>
+    private void ApplyPrimary (GameObject? go) => go_selected = go;
 
 
     public void Dispose () {
-        mesh_selectedLast?.Dispose();
-        mesh_outlined?.Dispose();
     }
 
 }

@@ -65,10 +65,12 @@ void main () {
     vec3 color = albedo*(ambient + sunlight);
 
     /// Flat sky sheen for metals and glossy surfaces: keeps the material showcase readable
-    /// without any specular highlight (ambient mode has none by design).
-    float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 5.0);
-    float sheen = (uMetallic*0.55 + uSmoothness*0.12)*(0.25 + 0.75*fresnel);
-    color += sheen*skyColor*uAmbientIntensity;
+    /// without any specular highlight (ambient mode has none by design). It follows the
+    /// surface orientation, never the view vector: a fresnel term here made the same sphere
+    /// change between metallic and matte while orbiting, which is not what a flat stylized
+    /// mode should do (the raster shader owns view-dependent shading).
+    float sheen = uMetallic*0.55 + uSmoothness*0.12;
+    color += sheen*mix(groundColor, skyColor, N.y*0.5 + 0.5)*uAmbientIntensity;
 
     color += uEmissive;
     FragColor = vec4(color, alpha);

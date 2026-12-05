@@ -313,8 +313,26 @@ public class Renderer {
         stack.BeginScene();
         stack.ClearAO();
 
+        /// Optional raster fallback: draw the ordinary forward scene into the view target
+        /// first and hand its color to the tracer. Rays that leave the proxy scene then take
+        /// the raster pixel, so unsupported geometry shows the normal renderer instead of a
+        /// black hole. Costs one extra raster scene pass, hence the opt-in toggle.
+        uint fallbackTexture = 0;
+        if (Settings.RTRasterFallback) {
+            long rasterStage = FrameProfiler.Begin(FrameProfiler.Stage.Opaque);
+            ViewVersion++;
+            state.Reset();
+            DrawSceneAll();
+            Skybox?.Draw();
+            stack.EndNormalOutput();
+            DrawTransparents();
+            FrameProfiler.End(FrameProfiler.Stage.Opaque, rasterStage);
+            fallbackTexture = stack.SceneColorTexture;
+            state.Reset();
+        }
+
         long stage = FrameProfiler.Begin(FrameProfiler.Stage.Opaque);
-        tracer.Render(stack, queue.Items, viewItemLimit, viewWidth, viewHeight, Settings);
+        tracer.Render(stack, queue.Items, viewItemLimit, viewWidth, viewHeight, Settings, fallbackTexture);
         FrameProfiler.End(FrameProfiler.Stage.Opaque, stage);
 
         state.Reset(); /// RayTracer changed GL state behind the cache

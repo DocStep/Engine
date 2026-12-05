@@ -65,8 +65,14 @@ public static class FbxLoader {
         if (vertices.Count == 0 || indices.Count == 0)
             throw new InvalidDataException($"FBX file contains no triangle mesh data: {path}");
 
-        return new MeshData(vertices.ToArray(), indices.ToArray(), Silk.NET.OpenGL.PrimitiveType.Triangles) {
+        MeshData data = new MeshData(vertices.ToArray(), indices.ToArray(), Silk.NET.OpenGL.PrimitiveType.Triangles) {
             SubMeshes = subMeshes.ToArray(),
         };
+        /// GenerateSmoothNormals does not override normals the file already carries, and the
+        /// Suzanne export ships per-face normals: it rendered as separated flat planes. Smooth
+        /// within a crease angle so real hard edges (cubes, gizmo arrows) keep their sharp
+        /// corners while organic low-poly meshes shade coherently.
+        data.SmoothNormals();
+        return data;
     }
 }

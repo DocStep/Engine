@@ -181,6 +181,10 @@ public static class Gizmos {
         if (depthTest) GL.Enable(EnableCap.DepthTest);
         else GL.Disable(EnableCap.DepthTest);
 
+        /// The ray-traced path leaves non-default depth state behind; without pinning the
+        /// function here the grid/axes would pass "always" and draw on top of the scene.
+        GL.DepthFunc(DepthFunction.Lequal);
+
         GL.DepthMask(depthWrite);
 
         Renderer.Instance.SetSceneUniformsUnlit(shader, Renderer.Instance.Camera.CameraPos);

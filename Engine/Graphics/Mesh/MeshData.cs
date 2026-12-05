@@ -136,6 +136,56 @@ public class MeshData {
         }
     }
 
+    /// <summary>
+    /// Smooths flat-shaded imported normals within a crease angle, using the file's own
+    /// normals as the reference. Assimp's GenerateSmoothNormals only fills missing normals,
+    /// so a model exported with per-face normals (the Suzanne FBX) renders as separated
+    /// faceted planes. Faces whose normal is within <paramref name="maxAngleDegrees"/> of the
+    /// vertex normal average together; real hard edges (cube corners at 90 degrees) stay sharp.
+    /// </summary>
+    public void SmoothNormals (float maxAngleDegrees = 60f) {
+        if (PrimitiveType != Silk.NET.OpenGL.PrimitiveType.Triangles) return;
+
+        float cosLimit = MathF.Cos(maxAngleDegrees*MathF.PI/180f);
+        Dictionary<Vector3, List<Vector3>> facesAt = new();
+        void AddFace (Vector3 position, Vector3 faceNormal) {
+            if (!facesAt.TryGetValue(position, out List<Vector3>? list))
+                facesAt[position] = list = new List<Vector3>();
+            list.Add(faceNormal);
+        }
+
+        for (int i = 0; i < Indices.Length; i += 3) {
+            Vector3 a = Vertices[Indices[i]].Position;
+            Vector3 b = Vertices[Indices[i + 1]].Position;
+            Vector3 c = Vertices[Indices[i + 2]].Position;
+
+            Vector3 faceNormal = Vector3.Cross(b - a, c - a);
+            if (faceNormal.LengthSquared() <= 1e-12f) continue;
+            faceNormal = Vector3.Normalize(faceNormal);
+
+            AddFace(a, faceNormal);
+            AddFace(b, faceNormal);
+            AddFace(c, faceNormal);
+        }
+
+        for (int i = 0; i < Vertices.Length; i++) {
+            Vector3 position = Vertices[i].Position;
+            if (!facesAt.TryGetValue(position, out List<Vector3>? faces)) continue;
+
+            Vector3 normal = Vertices[i].Normal;
+            Vector3 sum = Vector3.Zero;
+            if (normal.LengthSquared() > 0f) {
+                Vector3 reference = Vector3.Normalize(normal);
+                foreach (Vector3 face in faces)
+                    if (cosLimit <= Vector3.Dot(face, reference)) sum += face;
+            } else {
+                foreach (Vector3 face in faces) sum += face;
+            }
+
+            if (0f < sum.LengthSquared()) Vertices[i].Normal = Vector3.Normalize(sum);
+        }
+    }
+
     public void RecalculateOutlineNormals () {
         // Accumulate unnormalized face normals (area-weighted) per unique position
         // and normalize once at the end. This avoids using individually normalized

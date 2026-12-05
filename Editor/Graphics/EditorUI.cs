@@ -123,6 +123,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         ImGUI.Update((float)Time.unscaledDeltaTime);
         EditorShortcuts.Update();
+        ApplyHarnessSelection();
 
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
@@ -134,6 +135,26 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         Inputs.isGameplayBlocked = Engine.Engine.Instance.IsEditor
             && Inputs.isMouseVisible
             && (Engine.Engine.Instance.EngineState == EngineStates.Ready || !isSceneUIHovered);
+    }
+
+    /// <summary>
+    /// Unattended screenshot hook: ENGINE_SELECT=objectname selects that object once the
+    /// scene exists, so the selection outline and gizmo can be verified without a mouse.
+    /// </summary>
+    private static bool _harnessSelectDone;
+    private static void ApplyHarnessSelection () {
+        if (_harnessSelectDone) return;
+        string? name = Environment.GetEnvironmentVariable("ENGINE_SELECT");
+        if (string.IsNullOrWhiteSpace(name)) {
+            _harnessSelectDone = true;
+            return;
+        }
+        Scene? scene = SceneManager.ActiveScene;
+        if (scene is null) return;
+        GameObject? go = scene.Find(name);
+        if (go is null) return;
+        Gizmos._gizmo_Selected.UpdateSelected(go, fromSceneClick: true);
+        _harnessSelectDone = true;
     }
 
     /// <summary>Accumulated virtual pointer offset while a drag has been wrapped around an edge.</summary>
