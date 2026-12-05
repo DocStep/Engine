@@ -22,9 +22,10 @@ public sealed class RayTracer : IDisposable {
     /// </summary>
     private const int MaxObjects = 1024;
     /// <summary>RGBA32F texels per proxy: kind/center, extents/smoothness, color/metallic,
-    /// emissive/world radius, world center, the four inverse-model rows, then the local AABB
-    /// (min with texture slot in w) and its size, used to project texture UVs.</summary>
-    private const int ProxyFields = 11;
+    /// emissive/world radius, world center, the four inverse-model rows, the local AABB
+    /// (min with texture slot in w) and its size, used to project texture UVs, then the mesh
+    /// proxy slot / node base / node count and triangle count for triangle-traced meshes.</summary>
+    private const int ProxyFields = 12;
 
     /// <summary>Distinct albedo textures the tracer can sample; extras fall back to flat color.</summary>
     private const int MaxProxyTextures = 8;
@@ -35,10 +36,10 @@ public sealed class RayTracer : IDisposable {
 
     /// <summary>
     /// Unknown meshes (models that are neither a built-in primitive nor name-matched) have no
-    /// analytic shape; they trace as a box fallback, or stay out of the trace when the raster
-    /// fallback toggle supplies their real pixels.
+    /// analytic shape; they are triangle-traced through a per-mesh BVH, or trace as their box
+    /// when their data is unavailable or too large.
     /// </summary>
-    [Flags] private enum Primitive { Box = 0, Sphere = 1, Cylinder = 2, Torus = 3, Plane = 4, Unknown = 5 }
+    [Flags] private enum Primitive { Box = 0, Sphere = 1, Cylinder = 2, Torus = 3, Plane = 4, Capsule = 5, Cone = 6, Mesh = 7, Unknown = 8 }
 
     private readonly Shader _shader;
     private readonly Shader _resolveShader;
@@ -48,6 +49,31 @@ public sealed class RayTracer : IDisposable {
 
     private readonly float[] _proxyData = new float[MaxObjects*ProxyFields*4];
     private uint _proxyTexture;
+
+    /// <summary>Mesh proxies: arbitrary triangle meshes traced through a BVH stored in a float
+    /// texture. Distinct meshes (per index range) get their own texture, up to the sampler
+    /// slot budget; the rest stay box proxies.</summary>
+    private const int MaxMeshTriangles = 32768;
+    private const int MeshTextureWidth = 1024;
+    private const int MeshLeafSize = 4;
+    private const int MaxMeshTextures = 8;
+    private const int MeshTextureUnit = 11;
+
+    private sealed class MeshProxy {
+        public uint Texture;
+        /// <summary>Sampler slot for the current frame (assigned when activated); the texture
+        /// itself is permanent and cached.</summary>
+        public int Slot;
+        public int TriangleCount;
+        public int NodeBase;
+        public int NodeCount;
+        /// <summary>Frame the proxy was last used, so a cached proxy re-binds its slot each
+        /// frame without rebuilding the texture.</summary>
+        public int LastFrame;
+    }
+    private readonly Dictionary<(Mesh Mesh, uint Offset, uint Count), MeshProxy?> _meshProxies = [];
+    private readonly List<MeshProxy> _activeMeshProxies = [];
+    private int _frame = 1;
 
     /// <summary>Attended-benchmark overrides, read once: debug view (0 off, 1 ray dir, 2 hit distance), proxy cap, single-proxy index.</summary>
     private static readonly int DebugView = int.TryParse(Environment.GetEnvironmentVariable("ENGINE_RT_DEBUG"), out int debug) ? debug : 0;
@@ -79,6 +105,10 @@ const int KIND_SPHERE = 1;
 const int KIND_CYLINDER = 2;
 const int KIND_TORUS = 3;
 const int KIND_PLANE = 4;
+const int KIND_CAPSULE = 5;
+const int KIND_CONE = 6;
+const int KIND_MESH = 7;
+const int MESH_TEXEL_WIDTH = 1024;
 const float EPS = 1e-3;
 const float PI = 3.14159265;
 
@@ -120,6 +150,37 @@ vec3 ProxyLocalSize (int index) { return ProxyField(index, 10).xyz; }
 float ProxyTransparent (int index) { return ProxyField(index, 4).w; }
 /// Material opacity (`uAlpha`) for transparent proxies; 1 for everything else.
 float ProxyAlpha (int index) { return ProxyField(index, 10).w; }
+/// Triangle-mesh proxies: sampler slot (-1 when not a mesh), BVH node base and triangle start.
+int ProxyMeshSlot (int index) {
+    float slot = ProxyField(index, 11).x;
+    return slot < 0.0 ? -1 : int(slot + 0.5);
+}
+int ProxyMeshNodeBase (int index) { return int(ProxyField(index, 11).y + 0.5); }
+int ProxyMeshNodes (int index) { return int(ProxyField(index, 11).z + 0.5); }
+int ProxyMeshTriangles (int index) { return int(ProxyField(index, 11).w + 0.5); }
+
+/// Mesh proxy data textures: triangles first (two texels per vertex: position + u, normal + v),
+/// then BVH nodes (two texels: bounds min + left/start, bounds max + right/count).
+uniform sampler2D uMesh0;
+uniform sampler2D uMesh1;
+uniform sampler2D uMesh2;
+uniform sampler2D uMesh3;
+uniform sampler2D uMesh4;
+uniform sampler2D uMesh5;
+uniform sampler2D uMesh6;
+uniform sampler2D uMesh7;
+
+vec4 MeshTexel (int slot, int index) {
+    ivec2 coord = ivec2(index % MESH_TEXEL_WIDTH, index / MESH_TEXEL_WIDTH);
+    if (slot == 0) return texelFetch(uMesh0, coord, 0);
+    if (slot == 1) return texelFetch(uMesh1, coord, 0);
+    if (slot == 2) return texelFetch(uMesh2, coord, 0);
+    if (slot == 3) return texelFetch(uMesh3, coord, 0);
+    if (slot == 4) return texelFetch(uMesh4, coord, 0);
+    if (slot == 5) return texelFetch(uMesh5, coord, 0);
+    if (slot == 6) return texelFetch(uMesh6, coord, 0);
+    return texelFetch(uMesh7, coord, 0);
+}
 
 /// Albedo textures for proxies. GLSL 330 cannot index a sampler array dynamically, so the
 /// fixed slots are unrolled here; materials past the slot budget render with their flat color.
@@ -182,6 +243,9 @@ uniform vec3 uSunColor;
 uniform float uSunIntensity;
 uniform vec3 uAmbientColor;
 uniform float uAmbientIntensity;
+uniform int uAmbientMode;
+uniform vec3 uAmbientTop;
+uniform vec3 uAmbientBottom;
 uniform int uMaxBounces;
 uniform int uSamples;
 uniform int uDebug;
@@ -215,6 +279,9 @@ struct Hit {
     float t;
     vec3 position;
     vec3 normal;
+    /// True surface normal for ray offsets; equals normal except on meshes, where it is the
+    /// hit triangle's face normal.
+    vec3 biasNormal;
     vec3 albedo;
     vec3 emissive;
     float smoothness;
@@ -241,6 +308,17 @@ vec3 SkyColor (vec3 direction) {
     /// the whole sky into a flat, equally blurred band in both hemispheres.
     vec3 sky = textureLod(uSkybox, SampleSphericalMap(direction), 0.0).rgb;
     return sky*uSkyIntensity;
+}
+
+/// Ambient term, mirroring the raster Lit shaders: constant color, vertical gradient, or the
+/// skybox irradiance (the raster path uses the sky probe's SH; the highest prefiltered mip is
+/// the sky's direction-averaged radiance, which is the same quantity at far less cost).
+vec3 Ambient (vec3 normal) {
+    if (uAmbientMode == 2 && uSkyIntensity > 0.0)
+        return textureLod(uSkybox, SampleSphericalMap(normal), uMaxReflectionLod).rgb*uSkyIntensity*uAmbientIntensity;
+    if (uAmbientMode == 1)
+        return mix(uAmbientBottom, uAmbientTop, clamp(normal.y*0.5 + 0.5, 0.0, 1.0))*uAmbientIntensity;
+    return uAmbientColor*uAmbientIntensity;
 }
 
 bool IntersectSphere (vec3 ro, vec3 rd, vec3 center, float radius, out float t, out vec3 normal) {
@@ -394,13 +472,214 @@ bool IntersectTorus (vec3 ro, vec3 rd, vec3 center, float major, float tube, out
     return false;
 }
 
-bool IntersectLocal (int kind, vec3 ro, vec3 rd, vec3 center, vec3 extents, out float t, out vec3 normal) {
+/// Capsule: the cylinder segment [-halfHeight, halfHeight] along local y, capped by two
+/// hemispheres of `radius` (extents.y is the segment's half height, not the full capsule's).
+bool IntersectCapsule (vec3 ro, vec3 rd, vec3 center, float radius, float halfHeight, out float t, out vec3 normal) {
     t = -1.0; normal = vec3(0.0);
-    if (kind == KIND_SPHERE) return IntersectSphere(ro, rd, center, extents.x, t, normal);
-    if (kind == KIND_BOX) return IntersectBox(ro, rd, center, extents, t, normal);
-    if (kind == KIND_CYLINDER) return IntersectCylinder(ro, rd, center, extents.x, extents.y, t, normal);
-    if (kind == KIND_TORUS) return IntersectTorus(ro, rd, center, extents.x, extents.y, t, normal);
-    if (kind == KIND_PLANE) {
+    vec3 o = ro - center;
+    float nearest = 1e20;
+    bool found = false;
+
+    /// Side wall, same quadratic as the cylinder but shifted to the capsule axis and with
+    /// per-hit rejection outside the segment so the caps can win.
+    float a = dot(rd.xz, rd.xz);
+    float b = dot(o.xz, rd.xz);
+    float c = dot(o.xz, o.xz) - radius*radius;
+    if (abs(a) > 1e-8) {
+        float disc = b*b - a*c;
+        if (disc >= 0.0) {
+            float root = sqrt(disc);
+            float candidate = (-b - root)/a;
+            if (candidate >= EPS) {
+                float y = o.y + rd.y*candidate;
+                if (abs(y) <= halfHeight) {
+                    vec3 p = o + rd*candidate;
+                    nearest = candidate;
+                    normal = normalize(vec3(p.x, 0.0, p.z));
+                    found = true;
+                }
+            }
+        }
+    }
+
+    /// Cap hemispheres: only the halves beyond the segment belong to the capsule surface.
+    for (int i = 0; i < 2; i++) {
+        float capY = i == 0 ? -halfHeight : halfHeight;
+        vec3 capCenter = vec3(0.0, capY, 0.0);
+        float capT;
+        vec3 capNormal;
+        if (!IntersectSphere(o, rd, capCenter, radius, capT, capNormal)) continue;
+        if (capT < EPS || capT >= nearest) continue;
+        vec3 p = o + rd*capT;
+        if (i == 0 ? p.y > -halfHeight : p.y < halfHeight) continue;
+        nearest = capT;
+        normal = capNormal;
+        found = true;
+    }
+
+    if (found) t = nearest;
+    return found;
+}
+
+/// Cone: apex on the local +y end, circular base of `radius` at -halfHeight. Closed with a
+/// base disc, so a view from below does not see through the primitive.
+bool IntersectCone (vec3 ro, vec3 rd, vec3 center, float radius, float halfHeight, out float t, out vec3 normal) {
+    t = -1.0; normal = vec3(0.0);
+    vec3 o = ro - center;
+    float nearest = 1e20;
+    bool found = false;
+
+    /// Side: x^2 + z^2 = (k*(halfHeight - y))^2, k = radius / (2*halfHeight).
+    float height = max(halfHeight, 1e-4);
+    float k = radius/(2.0*height);
+    float k2 = k*k;
+    float a = dot(rd.xz, rd.xz) - k2*rd.y*rd.y;
+    float b = dot(o.xz, rd.xz) + k2*rd.y*(height - o.y);
+    float c = dot(o.xz, o.xz) - k2*(height - o.y)*(height - o.y);
+    if (abs(a) > 1e-8) {
+        float disc = b*b - a*c;
+        if (disc >= 0.0) {
+            float root = sqrt(disc);
+            for (int i = 0; i < 2; i++) {
+                float candidate = i == 0 ? (-b - root)/a : (-b + root)/a;
+                if (candidate < EPS || candidate >= nearest) continue;
+                float y = o.y + rd.y*candidate;
+                if (abs(y) > height) continue;
+                vec3 p = o + rd*candidate;
+                nearest = candidate;
+                normal = normalize(vec3(p.x, k2*(height - y), p.z));
+                found = true;
+            }
+        }
+    }
+
+    /// Base disc at y = -halfHeight.
+    if (abs(rd.y) > 1e-8) {
+        float candidate = (-height - o.y)/rd.y;
+        if (candidate >= EPS && candidate < nearest) {
+            vec3 p = o + rd*candidate;
+            if (dot(p.xz, p.xz) <= radius*radius) {
+                nearest = candidate;
+                normal = vec3(0.0, -1.0, 0.0);
+                found = true;
+            }
+        }
+    }
+
+    if (found) t = nearest;
+    return found;
+}
+
+/// Slab test of the ray against a BVH node's box; `maxT` prunes boxes the ray only reaches
+/// behind an already found hit.
+bool RayBox (vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, float maxT) {
+    vec3 inv = 1.0/rd;
+    vec3 t0 = (bmin - ro)*inv;
+    vec3 t1 = (bmax - ro)*inv;
+    vec3 near3 = min(t0, t1);
+    vec3 far3 = max(t0, t1);
+    float near = max(max(near3.x, near3.y), near3.z);
+    float far = min(min(far3.x, far3.y), far3.z);
+    return far >= max(near, 0.0) && near <= maxT;
+}
+
+/// Triangle mesh: walk the mesh's BVH in local space and return the nearest triangle hit.
+/// The barycentric normal is interpolated, matching the raster path's smooth shading; the
+/// interpolated vertex UV is returned through `uv` so textured models sample real UVs
+/// instead of the analytic projection.
+bool IntersectMesh (vec3 ro, vec3 rd, int slot, int nodeBase,
+    out float t, out vec3 normal, out vec3 biasNormal, out vec2 uv) {
+    t = -1.0; normal = vec3(0.0); biasNormal = vec3(0.0); uv = vec2(0.0);
+    int stack[40];
+    int stackCount = 0;
+    int node = nodeBase;
+    float best = 1e20;
+    int bestTriangle = -1;
+    float bestU = 0.0;
+    float bestV = 0.0;
+
+    for (int iteration = 0; iteration < 1024; iteration++) {
+        vec4 nodeMin = MeshTexel(slot, node);
+        vec4 nodeMax = MeshTexel(slot, node + 1);
+        if (RayBox(ro, rd, nodeMin.xyz, nodeMax.xyz, best)) {
+            /// A negative w marks a leaf carrying its (negated) triangle count; a positive w is
+            /// the right child index of an internal node.
+            if (nodeMax.w < 0.0) {
+                int count = int(-nodeMax.w + 0.5);
+                int start = int(nodeMin.w + 0.5);
+                for (int k = 0; k < count; k++) {
+                    int triangle = start + k;
+                    int base = triangle*6;
+                    vec3 p0 = MeshTexel(slot, base + 0).xyz;
+                    vec3 p1 = MeshTexel(slot, base + 2).xyz;
+                    vec3 p2 = MeshTexel(slot, base + 4).xyz;
+                    /// Moller-Trumbore, two-sided: proxies never cull, so a model with flipped
+                    /// winding still traces correctly and the normal is flipped after the hit.
+                    vec3 edge1 = p1 - p0;
+                    vec3 edge2 = p2 - p0;
+                    vec3 h = cross(rd, edge2);
+                    float determinant = dot(edge1, h);
+                    if (abs(determinant) < 1e-10) continue;
+                    float inverse = 1.0/determinant;
+                    vec3 s = ro - p0;
+                    float u = inverse*dot(s, h);
+                    if (u < 0.0 || u > 1.0) continue;
+                    vec3 q = cross(s, edge1);
+                    float v = inverse*dot(rd, q);
+                    if (v < 0.0 || u + v > 1.0) continue;
+                    float candidate = inverse*dot(edge2, q);
+                    if (candidate <= EPS || candidate >= best) continue;
+                    best = candidate;
+                    bestTriangle = triangle;
+                    bestU = u;
+                    bestV = v;
+                }
+            } else {
+                if (stackCount < 40) stack[stackCount++] = int(nodeMax.w + 0.5);
+                node = int(nodeMin.w + 0.5);
+                continue;
+            }
+        }
+        if (stackCount == 0) break;
+        node = stack[--stackCount];
+    }
+
+    if (bestTriangle < 0) return false;
+    int base = bestTriangle*6;
+    vec4 position0 = MeshTexel(slot, base + 0);
+    vec4 normal0 = MeshTexel(slot, base + 1);
+    vec4 position1 = MeshTexel(slot, base + 2);
+    vec4 normal1 = MeshTexel(slot, base + 3);
+    vec4 position2 = MeshTexel(slot, base + 4);
+    vec4 normal2 = MeshTexel(slot, base + 5);
+    float w = 1.0 - bestU - bestV;
+    normal = normalize(normal0.xyz*w + normal1.xyz*bestU + normal2.xyz*bestV);
+    /// Offset normal (ray origins only): the interpolated shading normal can point well off
+    /// the surface around sharp features, so a shadow/reflection ray started along it can
+    /// begin below a neighbouring triangle (dark acne patches). The geometric face normal
+    /// always leaves the surface.
+    biasNormal = normalize(cross(position1.xyz - position0.xyz, position2.xyz - position0.xyz));
+    if (dot(biasNormal, rd) > 0.0) biasNormal = -biasNormal;
+    uv = vec2(position0.w, normal0.w)*w + vec2(position1.w, normal1.w)*bestU + vec2(position2.w, normal2.w)*bestV;
+    t = best;
+    return true;
+}
+
+bool IntersectLocal (int kind, vec3 ro, vec3 rd, vec3 center, vec3 extents,
+    int meshSlot, int meshNodeBase, out float t, out vec3 normal, out vec3 biasNormal, out vec2 uv, out bool hasUV) {
+    t = -1.0; normal = vec3(0.0); biasNormal = vec3(0.0); uv = vec2(0.0); hasUV = false;
+    bool hit;
+    if (kind == KIND_SPHERE) hit = IntersectSphere(ro, rd, center, extents.x, t, normal);
+    else if (kind == KIND_BOX) hit = IntersectBox(ro, rd, center, extents, t, normal);
+    else if (kind == KIND_CYLINDER) hit = IntersectCylinder(ro, rd, center, extents.x, extents.y, t, normal);
+    else if (kind == KIND_TORUS) hit = IntersectTorus(ro, rd, center, extents.x, extents.y, t, normal);
+    else if (kind == KIND_CAPSULE) hit = IntersectCapsule(ro, rd, center, extents.x, extents.y, t, normal);
+    else if (kind == KIND_CONE) hit = IntersectCone(ro, rd, center, extents.x, extents.y, t, normal);
+    else if (kind == KIND_MESH) {
+        if (!IntersectMesh(ro, rd, meshSlot, meshNodeBase, t, normal, biasNormal, uv)) return false;
+        hasUV = true;
+        return true;
+    } else if (kind == KIND_PLANE) {
         if (abs(rd.y) < 1e-8) return false;
         float planeT = (center.y - ro.y)/rd.y;
         if (planeT <= EPS) return false;
@@ -411,9 +690,13 @@ bool IntersectLocal (int kind, vec3 ro, vec3 rd, vec3 center, vec3 extents, out 
         if (extents.z < abs(planePoint.z - center.z)) return false;
         t = planeT;
         normal = vec3(0.0, rd.y < 0.0 ? 1.0 : -1.0, 0.0);
-        return true;
+        hit = true;
+    } else {
+        return false;
     }
-    return false;
+    if (!hit) return false;
+    biasNormal = normal; /// Analytic surfaces: the shading normal is the true surface normal.
+    return true;
 }
 
 Hit TraceScene (Ray ray) {
@@ -422,6 +705,7 @@ Hit TraceScene (Ray ray) {
     best.t = 1e20;
     best.position = vec3(0.0);
     best.normal = vec3(0.0, 1.0, 0.0);
+    best.biasNormal = vec3(0.0, 1.0, 0.0);
     best.albedo = vec3(0.0);
     best.emissive = vec3(0.0);
     best.smoothness = 0.0;
@@ -446,7 +730,11 @@ Hit TraceScene (Ray ray) {
         vec3 rd = rawDirection/directionLength;
         float t;
         vec3 localNormal;
-        if (!IntersectLocal(kind, ro, rd, center, extents, t, localNormal)) continue;
+        vec3 localBiasNormal;
+        vec2 localUV;
+        bool hasUV;
+        if (!IntersectLocal(kind, ro, rd, center, extents,
+                ProxyMeshSlot(i), ProxyMeshNodeBase(i), t, localNormal, localBiasNormal, localUV, hasUV)) continue;
         vec3 localHit = ro + rd*t;
         t /= directionLength;
         /// Ties go to the later proxy: the raster path draws with GL_LEQUAL, so a decal or
@@ -462,12 +750,14 @@ Hit TraceScene (Ray ray) {
         best.position = ray.origin + ray.direction*t;
         /// (M^-1)^T maps local normals to world space for any affine transform
         best.normal = normalize(transpose(mat3(invModel))*localNormal);
+        best.biasNormal = normalize(transpose(mat3(invModel))*localBiasNormal);
         best.albedo = ProxyColor(i);
         /// Same combine as Lit3: albedo = uColor * texture sample.
         int textureSlot = ProxyTextureSlot(i);
         float texelAlpha = 1.0;
         if (textureSlot >= 0) {
-            vec4 texel = SampleProxyTexture(textureSlot, ProxyUV(i, localHit, localNormal));
+            vec2 uv = hasUV ? localUV : ProxyUV(i, localHit, localNormal);
+            vec4 texel = SampleProxyTexture(textureSlot, uv);
             best.albedo *= texel.rgb;
             texelAlpha = texel.a;
         }
@@ -495,7 +785,11 @@ bool Occluded (Ray ray) {
         vec3 rd = rawDirection/directionLength;
         float t;
         vec3 localNormal;
-        if (!IntersectLocal(ProxyKind(i), ro, rd, center, extents, t, localNormal) || t <= EPS) continue;
+        vec3 localBiasNormal;
+        vec2 localUV;
+        bool hasUV;
+        if (!IntersectLocal(ProxyKind(i), ro, rd, center, extents,
+                ProxyMeshSlot(i), ProxyMeshNodeBase(i), t, localNormal, localBiasNormal, localUV, hasUV) || t <= EPS) continue;
 
         /// Transparent materials cast shadows only where they are actually opaque: sample the
         /// texture alpha the same way the primary hit does, so the holes in a cut-out plane
@@ -504,7 +798,8 @@ bool Occluded (Ray ray) {
             vec3 localHit = ro + rd*t;
             int slot = ProxyTextureSlot(i);
             float alpha = ProxyAlpha(i);
-            if (slot >= 0) alpha *= SampleProxyTexture(slot, ProxyUV(i, localHit, localNormal)).a;
+            vec2 uv = hasUV ? localUV : ProxyUV(i, localHit, localNormal);
+            if (slot >= 0) alpha *= SampleProxyTexture(slot, uv).a;
             if (alpha < 0.5) continue;
         }
         return true;
@@ -518,7 +813,10 @@ vec3 Shade (Hit hit, Ray ray, vec3 normal) {
     float ndl = max(dot(normal, toLight), 0.0);
     float shadow = 1.0;
     if (ndl > 0.0) {
-        Ray shadowRay = Ray(hit.position + normal*EPS*4.0, toLight);
+        /// Offset along the geometric normal (== shading normal except on meshes, where the
+        /// interpolated normal can dip below the surface and cause acne), scaled with the hit
+        /// distance so grazing rays on distant geometry clear the surface too.
+        Ray shadowRay = Ray(hit.position + hit.biasNormal*max(EPS*4.0, hit.t*1e-3), toLight);
         if (Occluded(shadowRay)) shadow = 0.0;
     }
 
@@ -532,7 +830,7 @@ vec3 Shade (Hit hit, Ray ray, vec3 normal) {
     vec3 F0 = mix(vec3(0.04), hit.albedo, hit.metallic);
 
     vec3 sun = uSunColor*uSunIntensity;
-    vec3 ambient = uAmbientColor*uAmbientIntensity;
+    vec3 ambient = Ambient(normal);
     vec3 diffuse = hit.albedo*(ambient + sun*ndl*shadow)*(1.0 - hit.metallic);
 
     /// Single-sample GGX: no area-light widening, but the highlight responds to smoothness
@@ -611,7 +909,7 @@ vec3 Trace (Ray initialRay) {
 
         vec3 reflected = reflect(ray.direction, normal);
         throughput *= mix(vec3(1.0), hit.albedo, hit.metallic)*reflectionWeight;
-        ray = Ray(hit.position + normal*EPS*2.0, reflected);
+        ray = Ray(hit.position + hit.biasNormal*EPS*2.0, reflected);
 
         if (max(throughput.r, max(throughput.g, throughput.b)) < 0.02) break;
     }
@@ -794,7 +1092,10 @@ void main () {
         _shader.SetVector3("uSunColor", sun?.Color ?? Vector3.One);
         _shader.SetFloat("uSunIntensity", sun?.Enabled == true ? sun.Intensity : 0f);
         _shader.SetVector3("uAmbientColor", Lighting.AmbientColor);
-        _shader.SetFloat("uAmbientIntensity", Lighting.AmbientIntensity*0.6f);
+        _shader.SetFloat("uAmbientIntensity", Lighting.AmbientIntensity);
+        _shader.SetInt("uAmbientMode", (int)Lighting.Ambient);
+        _shader.SetVector3("uAmbientTop", Lighting.AmbientTop);
+        _shader.SetVector3("uAmbientBottom", Lighting.AmbientBottom);
         _shader.SetInt("uMaxBounces", Math.Clamp(settings.RTBounces, 1, 4));
         _shader.SetInt("uSamples", Math.Clamp(settings.RTSamples, 1, 4));
         _shader.SetInt("uDebug", DebugView);
@@ -815,6 +1116,15 @@ void main () {
         for (int i = 0; i < _proxyTextureCount; i++) {
             gl.ActiveTexture((TextureUnit)((int)TextureUnit.Texture2 + i));
             gl.BindTexture(TextureTarget.Texture2D, _proxyTextures[i]);
+        }
+
+        /// Mesh proxy BVH textures. A slot keeps its texture every frame; slots that were not
+        /// used this frame still bind their (persistent) texture, which is only sampled for
+        /// proxies whose mesh slot matches.
+        for (int i = 0; i < MaxMeshTextures; i++) {
+            gl.ActiveTexture((TextureUnit)((int)TextureUnit.Texture0 + MeshTextureUnit + i));
+            gl.BindTexture(TextureTarget.Texture2D, i < _activeMeshProxies.Count ? _activeMeshProxies[i].Texture : 0);
+            _shader.SetInt("uMesh" + i, MeshTextureUnit + i);
         }
 
         /// Raster fallback (unit 10 is past the proxy slot range). Binding 0 still samples
@@ -916,6 +1226,8 @@ void main () {
     private int CollectProxies (IReadOnlyList<RenderData> items, int itemLimit, bool skipUnknown = false) {
         int count = 0;
         _proxyTextureCount = 0;
+        _frame++;
+        _activeMeshProxies.Clear();
         int limit = ProxyOnly >= 0 ? Math.Min(itemLimit, items.Count) : Math.Min(Math.Min(itemLimit, items.Count), ProxyCap);
         for (int i = 0; i < limit; i++) {
             if (ProxyOnly >= 0 && i != ProxyOnly) continue;
@@ -955,8 +1267,14 @@ void main () {
             if (size.X <= 0f && size.Y <= 0f && size.Z <= 0f) continue;
 
             Primitive kind = Classify(mesh);
-            /// The raster fallback owns meshes with no analytic shape; leave the proxy out.
-            if (skipUnknown && kind == Primitive.Unknown) continue;
+            /// Meshes with no analytic shape are traced as real triangles when their BVH fits
+            /// in a proxy texture. Only without that data does the raster fallback own them.
+            MeshProxy? meshProxy = null;
+            if (kind == Primitive.Unknown) {
+                meshProxy = GetMeshProxy(mesh, data);
+                if (meshProxy is not null) kind = Primitive.Mesh;
+                else if (skipUnknown) continue;
+            }
             Vector3 center = (bounds.Min + bounds.Max)*0.5f;
             Vector3 half = size*0.5f;
             Vector3 extents;
@@ -965,6 +1283,16 @@ void main () {
                     extents = new Vector3(MathF.Max(half.X, MathF.Max(half.Y, half.Z)));
                     break;
                 case Primitive.Cylinder:
+                    extents = new Vector3(MathF.Max(half.X, half.Z), half.Y, 0f);
+                    break;
+                case Primitive.Capsule: {
+                    /// extents.x = radius, extents.y = the cylinder segment's half height; the
+                    /// source mesh's AABB half height includes the two hemispherical caps.
+                    float radius = MathF.Max(half.X, half.Z);
+                    extents = new Vector3(radius, MathF.Max(half.Y - radius, 0f), 0f);
+                    break;
+                }
+                case Primitive.Cone:
                     extents = new Vector3(MathF.Max(half.X, half.Z), half.Y, 0f);
                     break;
                 case Primitive.Torus: {
@@ -990,6 +1318,7 @@ void main () {
             _proxyData[field + 1] = center.Y;
             _proxyData[field + 2] = center.Z;
             /// Unknown meshes trace as their box fallback when the raster fallback is off.
+            /// Meshes without proxy data fall back to their box.
             _proxyData[field + 3] = (int)(kind == Primitive.Unknown ? Primitive.Box : kind);
 
             _proxyData[field + 4] = extents.X;
@@ -1048,6 +1377,12 @@ void main () {
             _proxyData[field + 42] = size.Z;
             _proxyData[field + 43] = proxyAlpha;
 
+            /// Triangle-mesh proxy: sampler slot, BVH node base and count, triangle count.
+            _proxyData[field + 44] = meshProxy?.Slot ?? -1;
+            _proxyData[field + 45] = meshProxy?.NodeBase ?? 0;
+            _proxyData[field + 46] = meshProxy?.NodeCount ?? 0;
+            _proxyData[field + 47] = meshProxy?.TriangleCount ?? 0;
+
             count++;
             if (count >= MaxObjects) break;
         }
@@ -1061,6 +1396,206 @@ void main () {
         if (_proxyTextureCount >= MaxProxyTextures) return -1;
         _proxyTextures[_proxyTextureCount] = handle;
         return _proxyTextureCount++;
+    }
+
+    /// <summary>Per-mesh triangle BVH texture, built on first use and cached until the tracer
+    /// is disposed. Null when the mesh has no usable data or exceeds the proxy triangle cap.</summary>
+    private MeshProxy? GetMeshProxy (Mesh mesh, in RenderData data) {
+        MeshData? meshData = mesh.Data;
+        if (meshData?.Vertices is null || meshData.Indices is null) return null;
+        uint total = (uint)meshData.Indices.Length;
+        if (total < 3) return null;
+
+        uint offset = 0;
+        uint count = total;
+        if (data.indexCount > 0 && data.indexCount < total) {
+            offset = data.indexOffset;
+            count = data.indexCount;
+        }
+        if (offset > total || count > total - offset) {
+            offset = 0;
+            count = total;
+        }
+        count -= count % 3;
+        if (count < 3) return null;
+
+        var key = (mesh, offset, count);
+        if (!_meshProxies.TryGetValue(key, out MeshProxy? proxy)) {
+            proxy = BuildMeshProxy(meshData, offset, count);
+            _meshProxies[key] = proxy;
+        }
+        return ActivateMeshProxy(proxy);
+    }
+
+    /// <summary>Binds a cached mesh proxy to one of the frame's sampler slots. Slots start
+    /// from zero every frame, so meshes that leave the scene free theirs for others; the
+    /// texture itself is built once and kept.</summary>
+    private MeshProxy? ActivateMeshProxy (MeshProxy? proxy) {
+        if (proxy is null || proxy.LastFrame == _frame) return proxy;
+        if (_activeMeshProxies.Count >= MaxMeshTextures) return null;
+        proxy.Slot = _activeMeshProxies.Count;
+        proxy.LastFrame = _frame;
+        _activeMeshProxies.Add(proxy);
+        return proxy;
+    }
+
+    /// <summary>One BVH node: box bounds, then either (left child, right child) for an internal
+    /// node or (triangle start, -triangle count) for a leaf.</summary>
+    private struct MeshNode {
+        public Vector3 Min;
+        public Vector3 Max;
+        public int LeftOrStart;
+        /// <summary>Right child index when positive (children are never the root), negated
+        /// triangle count when negative. Decoded from the sign in the trace shader.</summary>
+        public int RightOrCount;
+    }
+
+    private sealed class CentroidComparer (Vector3[] centroids, int axis) : IComparer<int> {
+        public int Compare (int a, int b) {
+            float ca = axis switch { 0 => centroids[a].X, 1 => centroids[a].Y, _ => centroids[a].Z, };
+            float cb = axis switch { 0 => centroids[b].X, 1 => centroids[b].Y, _ => centroids[b].Z, };
+            return ca.CompareTo(cb);
+        }
+    }
+
+    private MeshProxy? BuildMeshProxy (MeshData data, uint offset, uint count) {
+        int triangleCount = (int)(count/3);
+        if (triangleCount > MaxMeshTriangles) return null;
+
+        Vertex[] vertices = data.Vertices;
+        uint[] indices = data.Indices;
+        Vector3[] triMin = new Vector3[triangleCount];
+        Vector3[] triMax = new Vector3[triangleCount];
+        Vector3[] centroids = new Vector3[triangleCount];
+        for (int i = 0; i < triangleCount; i++) {
+            uint i0 = indices[offset + (uint)i*3];
+            uint i1 = indices[offset + (uint)i*3 + 1];
+            uint i2 = indices[offset + (uint)i*3 + 2];
+            if (i0 >= vertices.Length || i1 >= vertices.Length || i2 >= vertices.Length) continue;
+            Vector3 p0 = vertices[i0].Position;
+            Vector3 p1 = vertices[i1].Position;
+            Vector3 p2 = vertices[i2].Position;
+            triMin[i] = Vector3.Min(p0, Vector3.Min(p1, p2));
+            triMax[i] = Vector3.Max(p0, Vector3.Max(p1, p2));
+            centroids[i] = (p0 + p1 + p2)/3f;
+        }
+
+        List<MeshNode> nodes = new(triangleCount*2);
+        int[] order = new int[triangleCount];
+        for (int i = 0; i < triangleCount; i++) order[i] = i;
+        BuildMeshNode(order, triMin, triMax, centroids, 0, triangleCount, 0, nodes);
+
+        int triTexels = triangleCount*6;
+        int nodeBase = triTexels;
+        int totalTexels = nodeBase + nodes.Count*2;
+        int height = Math.Max(1, (totalTexels + MeshTextureWidth - 1)/MeshTextureWidth);
+        float[] buffer = new float[MeshTextureWidth*height*4];
+
+        /// Triangles are written in BVH leaf order, so a leaf's range is contiguous.
+        int texel = 0;
+        for (int k = 0; k < triangleCount; k++) {
+            int triangle = order[k];
+            uint i0 = indices[offset + (uint)triangle*3];
+            uint i1 = indices[offset + (uint)triangle*3 + 1];
+            uint i2 = indices[offset + (uint)triangle*3 + 2];
+            if (i0 >= vertices.Length || i1 >= vertices.Length || i2 >= vertices.Length) {
+                texel += 6;
+                continue;
+            }
+            /// Two texels per vertex (position + u, normal + v): advance by two, not one.
+            WriteMeshVertex(buffer, texel, vertices[i0]); texel += 2;
+            WriteMeshVertex(buffer, texel, vertices[i1]); texel += 2;
+            WriteMeshVertex(buffer, texel, vertices[i2]); texel += 2;
+        }
+
+        for (int n = 0; n < nodes.Count; n++) {
+            MeshNode node = nodes[n];
+            bool leaf = node.RightOrCount < 0;
+            int start = (nodeBase + n*2)*4;
+            buffer[start + 0] = node.Min.X;
+            buffer[start + 1] = node.Min.Y;
+            buffer[start + 2] = node.Min.Z;
+            /// Leaves keep the triangle start; internal nodes store their children as texel
+            /// indices, which is what the shader walks with.
+            buffer[start + 3] = leaf ? node.LeftOrStart : nodeBase + node.LeftOrStart*2;
+            buffer[start + 4] = node.Max.X;
+            buffer[start + 5] = node.Max.Y;
+            buffer[start + 6] = node.Max.Z;
+            buffer[start + 7] = leaf ? node.RightOrCount : nodeBase + node.RightOrCount*2;
+        }
+
+        GL gl = Renderer.GL;
+        MeshProxy proxy = new() {
+            Texture = gl.GenTexture(),
+            TriangleCount = triangleCount,
+            NodeBase = nodeBase,
+            NodeCount = nodes.Count,
+        };
+        gl.BindTexture(TextureTarget.Texture2D, proxy.Texture);
+        unsafe {
+            fixed (float* pointer = buffer) {
+                gl.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba32f, MeshTextureWidth, (uint)height, 0,
+                    PixelFormat.Rgba, PixelType.Float, pointer);
+            }
+        }
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)GLEnum.Nearest);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)GLEnum.Nearest);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)GLEnum.ClampToEdge);
+        gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)GLEnum.ClampToEdge);
+        gl.BindTexture(TextureTarget.Texture2D, 0);
+        return proxy;
+    }
+
+    /// <summary>Two texels per vertex: position + u, normal + v.</summary>
+    private static void WriteMeshVertex (float[] buffer, int texel, Vertex vertex) {
+        int at = texel*4;
+        buffer[at + 0] = vertex.Position.X;
+        buffer[at + 1] = vertex.Position.Y;
+        buffer[at + 2] = vertex.Position.Z;
+        buffer[at + 3] = vertex.UV.X;
+        buffer[at + 4] = vertex.Normal.X;
+        buffer[at + 5] = vertex.Normal.Y;
+        buffer[at + 6] = vertex.Normal.Z;
+        buffer[at + 7] = vertex.UV.Y;
+    }
+
+    /// <summary>Median-split BVH; the longest centroid axis halves the triangle set each level.</summary>
+    private static int BuildMeshNode (int[] order, Vector3[] triMin, Vector3[] triMax, Vector3[] centroids,
+        int start, int length, int depth, List<MeshNode> nodes) {
+        int nodeIndex = nodes.Count;
+        nodes.Add(default);
+
+        Vector3 min = new(float.MaxValue);
+        Vector3 max = new(float.MinValue);
+        Vector3 centroidMin = new(float.MaxValue);
+        Vector3 centroidMax = new(float.MinValue);
+        for (int i = start; i < start + length; i++) {
+            int triangle = order[i];
+            min = Vector3.Min(min, triMin[triangle]);
+            max = Vector3.Max(max, triMax[triangle]);
+            centroidMin = Vector3.Min(centroidMin, centroids[triangle]);
+            centroidMax = Vector3.Max(centroidMax, centroids[triangle]);
+        }
+
+        MeshNode node = new() { Min = min, Max = max, };
+        if (length <= MeshLeafSize || depth >= 30) {
+            node.LeftOrStart = start;
+            node.RightOrCount = -length;
+            nodes[nodeIndex] = node;
+            return nodeIndex;
+        }
+
+        Vector3 extent = centroidMax - centroidMin;
+        int axis = extent.X >= extent.Y && extent.X >= extent.Z ? 0 : (extent.Y >= extent.Z ? 1 : 2);
+        order.AsSpan(start, length).Sort(new CentroidComparer(centroids, axis));
+
+        int middle = length/2;
+        int left = BuildMeshNode(order, triMin, triMax, centroids, start, middle, depth + 1, nodes);
+        int right = BuildMeshNode(order, triMin, triMax, centroids, start + middle, length - middle, depth + 1, nodes);
+        node.LeftOrStart = left;
+        node.RightOrCount = right;
+        nodes[nodeIndex] = node;
+        return nodeIndex;
     }
 
     /// <summary>Local-space AABB of one sub-mesh's index range, inflated a little so a flat
@@ -1112,13 +1647,18 @@ void main () {
         if (ReferenceEquals(mesh, AssetsEngine._mesh_Plane) || ReferenceEquals(mesh, AssetsEngine._mesh_PlaneQuad)) return Primitive.Plane;
         if (ReferenceEquals(mesh, AssetsEngine._mesh_Cube)) return Primitive.Box;
         if (ReferenceEquals(mesh, AssetsEngine._mesh_Cylinder)) return Primitive.Cylinder;
-        if (ReferenceEquals(mesh, AssetsEngine._mesh_Cone)) return Primitive.Cylinder;
+        if (ReferenceEquals(mesh, AssetsEngine._mesh_Cone)) return Primitive.Cone;
+        if (ReferenceEquals(mesh, AssetsEngine._mesh_Capsule)) return Primitive.Capsule;
         if (ReferenceEquals(mesh, AssetsEngine._mesh_Torus)) return Primitive.Torus;
 
         string key = (mesh.Path ?? mesh.Name ?? "").ToLowerInvariant();
+        /// Capsule and cone before cylinder: "capsule"/"cone" files are cones/capsule-shaped,
+        /// and a cylinder proxy made them trace as plain cylinders.
+        if (key.Contains("capsule")) return Primitive.Capsule;
+        if (key.Contains("cone")) return Primitive.Cone;
+        if (key.Contains("cylinder")) return Primitive.Cylinder;
         if (key.Contains("sphere")) return Primitive.Sphere;
         if (key.Contains("plane")) return Primitive.Plane;
-        if (key.Contains("cylinder") || key.Contains("capsule") || key.Contains("cone")) return Primitive.Cylinder;
         if (key.Contains("torus") || key.Contains("ring")) return Primitive.Torus;
         /// Not an analytic shape: traces as a box unless the raster fallback replaces it.
         return Primitive.Unknown;
@@ -1134,6 +1674,11 @@ void main () {
     public void Dispose () {
         DisposeTargets();
         if (_proxyTexture != 0) { Renderer.GL.DeleteTexture(_proxyTexture); _proxyTexture = 0; }
+        foreach (MeshProxy? proxy in _meshProxies.Values) {
+            if (proxy is not null && proxy.Texture != 0) Renderer.GL.DeleteTexture(proxy.Texture);
+        }
+        _meshProxies.Clear();
+        _activeMeshProxies.Clear();
         _shader?.Dispose();
         _resolveShader?.Dispose();
     }
