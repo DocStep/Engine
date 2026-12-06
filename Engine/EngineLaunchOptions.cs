@@ -3,7 +3,7 @@ namespace Engine;
 
 public sealed class EngineLaunchOptions {
     private EngineLaunchOptions (string[] arguments, bool editor, bool noFocus, string? scenePath, string? projectRoot,
-        bool vulkan, bool openGL) {
+        bool vulkan, bool openGL, bool engineMaterialGrid) {
         Arguments = arguments;
         IsEditor = editor;
         NoFocus = noFocus;
@@ -11,6 +11,7 @@ public sealed class EngineLaunchOptions {
         ProjectRoot = projectRoot;
         Vulkan = vulkan;
         OpenGL = openGL;
+        EngineMaterialGrid = engineMaterialGrid;
     }
 
     public string[] Arguments { get; }
@@ -24,12 +25,15 @@ public sealed class EngineLaunchOptions {
     public bool Vulkan { get; }
     /// <summary><c>-opengl</c>: force the OpenGL graphics API for this launch.</summary>
     public bool OpenGL { get; }
+    /// <summary><c>-engine_material_grid</c>: opt in to the renderer's white-sphere test grid.</summary>
+    public bool EngineMaterialGrid { get; }
 
     public static EngineLaunchOptions Parse (string[] arguments) {
         bool editor = false;
         bool noFocus = false;
         bool vulkan = false;
         bool openGL = false;
+        bool engineMaterialGrid = false;
         string? scenePath = null;
         string? projectRoot = null;
 
@@ -43,6 +47,8 @@ public sealed class EngineLaunchOptions {
                 vulkan = true;
             } else if (argument == "-opengl") {
                 openGL = true;
+            } else if (argument == "-engine_material_grid") {
+                engineMaterialGrid = true;
             } else if (argument == "-scene") {
                 if (i + 1 >= arguments.Length || arguments[i + 1].StartsWith('-'))
                     throw new ArgumentException($"{argument} requires a scene name or path.");
@@ -62,6 +68,6 @@ public sealed class EngineLaunchOptions {
             }
         }
 
-        return new EngineLaunchOptions(arguments, editor, noFocus, scenePath, projectRoot, vulkan, openGL);
+        return new EngineLaunchOptions(arguments, editor, noFocus, scenePath, projectRoot, vulkan, openGL, engineMaterialGrid);
     }
 }

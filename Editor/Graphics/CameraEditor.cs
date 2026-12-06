@@ -332,10 +332,11 @@ public sealed class CameraEditor : Camera {
         focusing();
         
         /// Move. Ctrl chords belong to editor shortcuts (Ctrl+S saves, Ctrl+Z undoes);
-        /// WASD must not also fly the camera while a modifier is held. During play the
-        /// game reads WASD too, so the viewport only navigates by mouse (orbit/pan/zoom)
-        /// instead of dragging the camera along with the player.
-        if (!RawPressed(Inputs.Ctrl) && Engine.Engine.Instance.EngineState != EngineStates.Ready) {
+        /// WASD must not also fly the camera while a modifier is held. This runs during
+        /// play too: the viewport stays navigable (keys and mouse) like Unity's Scene
+        /// view, and once the Game view owns input this whole update is skipped above,
+        /// so the game reads WASD and the camera does not.
+        if (!RawPressed(Inputs.Ctrl)) {
             if (RawPressed(MoveForward)) cameraPosDelta += forward;
             if (RawPressed(MoveBack)) cameraPosDelta += -forward;
             if (RawPressed(MoveRight)) cameraPosDelta += right;

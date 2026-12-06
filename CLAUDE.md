@@ -42,6 +42,7 @@ Launch flags are parsed in `Engine/EngineLaunchOptions.cs` and `Engine/Utils/Arg
 - `-console` — calls Win32 `AllocConsole` so `Log.log` output is visible.
 - `-scene <name|path>` — start scene; a bare name resolves under the project root's `Scenes/` or `src/Scenes/`.
 - `-project <dir>` — override the project root used for asset/data resolution.
+- `-engine_material_grid` — draw the renderer's white-sphere material test grid (off by default; it ignores scene materials).
 
 Publishing is driven by the editor's **Build tab** (`Editor/Graphics/Tabs/GameBuilder.cs`), which runs `dotnet publish -c Release -r <rid> -p:GameBuild=true` into a staging folder and rearranges the output. `GAME_BUILD` removes the Editor project reference and sets `Packaged = true`; packaged builds load assemblies/native libs from `libs/` (`GameLauncher` handles the resolution).
 

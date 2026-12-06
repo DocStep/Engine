@@ -52,11 +52,10 @@ public static class Constants {
     /// <summary>
     /// Shader test rig: a grid of hard-coded white spheres drawn by the editor in every scene.
     /// They are not scene objects and ignore all material/shading edits, so having them on by
-    /// default read as "editing materials does nothing". Opt in with ENGINE_MATERIAL_GRID=1
+    /// default read as "editing materials does nothing". Opt in with <c>-engine_material_grid</c>
     /// when working on the renderer itself.
     /// </summary>
-    public static readonly bool drawMaterialsGrid =
-        Environment.GetEnvironmentVariable("ENGINE_MATERIAL_GRID") is "1";
+    public static bool drawMaterialsGrid { get; internal set; }
     public const int materialsGridCount = 10;
     public const bool drawMaterialGrid = false;
     public const int testMaterialSizeCount = 100;

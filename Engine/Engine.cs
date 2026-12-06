@@ -92,6 +92,7 @@ public class Engine : IDisposable {
         Graphics.StartupGraphicsBackend.CommandLineOverride = launchOptions.Vulkan ? Graphics.GraphicsApi.Vulkan
             : launchOptions.OpenGL ? Graphics.GraphicsApi.OpenGL
             : null;
+        Graphics.Constants.drawMaterialsGrid = launchOptions.EngineMaterialGrid;
 
         CrashHandler.Init();
         ThreadUtils.Init();

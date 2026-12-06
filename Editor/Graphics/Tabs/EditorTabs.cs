@@ -130,13 +130,14 @@ public static class EditorTabs {
         float by = pos.Y + size - third*0.5f;
         uint color = ImGui.GetColorU32(ImGuiCol.Text);
 
-        /// RenderCheckMark draws one 3-point polyline; two segments in the same color are
-        /// identical. AddLine avoids this binding's awkward ref-polyline overload.
+        /// RenderCheckMark draws one 3-point polyline; two separate AddLine segments are NOT
+        /// identical: each quad ends with a flat cap at the knee, leaving the bottom vertex of
+        /// the tick looking cut off. PathStroke joins the segments (miter), like ImGui.
         ImDrawListPtr drawList = ImGui.GetWindowDrawList();
-        Vector2 knee = new(bx, by);
-        Vector2 tip = new(bx + third*2f, by - third*2f);
-        drawList.AddLine(new Vector2(bx - third, by - third), knee, color, thickness);
-        drawList.AddLine(knee, tip, color, thickness);
+        drawList.PathLineTo(new Vector2(bx - third, by - third));
+        drawList.PathLineTo(new Vector2(bx, by));
+        drawList.PathLineTo(new Vector2(bx + third*2f, by - third*2f));
+        drawList.PathStroke(color, ImDrawFlags.None, thickness);
     }
 
 
