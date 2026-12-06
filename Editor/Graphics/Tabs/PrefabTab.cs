@@ -53,7 +53,7 @@ public class PrefabTab : IEditorTab {
     }
 
     public void Draw () {
-        bool visible = ImGui.Begin(Name);
+        bool visible = ImGui.Begin(Name, EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
 

@@ -10,7 +10,13 @@ public class GraphicsTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin(Name);
+        /// A docked tab that is not the selected one in its node is hidden; Begin returns
+        /// false. The inspector below reflects over the renderer's object graph, so skipping
+        /// the body when the tab is not actually on screen keeps the cost off every other tab.
+        if (!ImGui.Begin(Name, EditorTabs.TabWindowFlags)) {
+            ImGui.End();
+            return;
+        }
 
         EditorUI.DrawTabContext(this);
 

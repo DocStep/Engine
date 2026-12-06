@@ -23,7 +23,7 @@ public class EngineInfoTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin(Name);
+        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
         ImGui.BeginDisabled();
 
         EditorUI.DrawTabContext(this);

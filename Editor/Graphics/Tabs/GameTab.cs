@@ -36,7 +36,7 @@ public class GameTab : IEditorTab {
 
     public void Draw () {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        bool visible = ImGui.Begin(Name);
+        bool visible = ImGui.Begin(Name, EditorTabs.TabWindowFlags);
         /// Pop before any popup: style vars are global, and a zero-padding context menu is unreadable
         ImGui.PopStyleVar();
 
@@ -81,10 +81,12 @@ public class GameTab : IEditorTab {
             if (_renderedSize.X >= 1f && _renderedSize.Y >= 1f) {
                 ImGui.Image((IntPtr)renderer.GameViewTexture, imageSize, new Vector2(0, 1), new Vector2(1, 0));
                 /// Escape releases the pointer in the editor (Unity-style). Clicking the game
-                /// view gives it back, which is also what unfocuses the editor panels.
+                /// view gives it back: the game gets its input and the editor panels lose it.
                 if (ImGui.IsItemClicked() && Inputs.isMouseVisible
-                    && Engine.Engine.Instance.EngineState == EngineStates.Ready)
+                    && Engine.Engine.Instance.EngineState == EngineStates.Ready) {
+                    EditorUI.SetGameplayFocus(true);
                     Inputs.MouseHide();
+                }
             } else {
                 ImGui.GetWindowDrawList().AddRectFilled(cursor + offset, cursor + offset + imageSize,
                     ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1)));

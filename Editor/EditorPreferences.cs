@@ -46,6 +46,8 @@ public static class EditorPreferences {
                         : DefaultFontSize;
                     MaxFPS = Math.Max(0, data.MaxFPS);
                     VSync = data.VSync;
+                    /// Palette first: EditorUI pushes it into ImGui right after Load.
+                    Graphics.EditorUIStyle.Apply(data.Style);
                     if (data.Rendering is not null) {
                         /// Restored before the env flags are re-applied, so a benchmark run
                         /// still wins over whatever was last saved from the Graphics tab.
@@ -78,6 +80,7 @@ public static class EditorPreferences {
                 FontSize = FontSize,
                 MaxFPS = MaxFPS,
                 VSync = VSync,
+                Style = Graphics.EditorUIStyle.Capture(),
                 Rendering = settings,
             });
             _savedRendering = Snapshot(settings);
@@ -113,6 +116,8 @@ public static class EditorPreferences {
         public float FontSize;
         public int MaxFPS;
         public bool VSync;
+        /// <summary>Editor tab palette; absent in files written before colors were persisted.</summary>
+        public Graphics.EditorUIStyle.StyleData? Style;
         /// <summary>Render quality knobs from the Graphics tab (ray tracing included).</summary>
         public Engine.Graphics.RenderSettings? Rendering;
     }

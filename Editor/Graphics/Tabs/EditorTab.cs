@@ -14,7 +14,7 @@ public class EditorTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin(Name);
+        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
 
@@ -36,9 +36,21 @@ public class EditorTab : IEditorTab {
 
         Vector4[] before = EditorUIStyle.SnapshotColors();
         EditorUI.DrawObject(typeof(EditorUIStyle));
-        if (EditorUIStyle.ColorsChanged(before))
+        if (EditorUIStyle.ColorsChanged(before)) {
             EditorUIStyle.SetAccentColor();
+            _styleDirty = true;
+        }
+
+        /// Persist on release, not mid-drag: the pickers only settle once the mouse is up,
+        /// and saving every frame of a drag would rewrite the file dozens of times.
+        if (_styleDirty && !ImGui.IsAnyItemActive()) {
+            _styleDirty = false;
+            EditorPreferences.Save();
+        }
     }
+
+    /// <summary>Palette changed this session and still needs writing on widget release.</summary>
+    private static bool _styleDirty;
 
     private static void DrawFontSetting () {
         ImGui.TextDisabled("Interface font");

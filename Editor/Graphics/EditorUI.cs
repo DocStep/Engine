@@ -22,10 +22,17 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGUI = new ImGuiController(Renderer.GL, Windows.Window, Windows.Input);
 
         SetDock();
+        /// Preferences first: they carry the saved palette, which must be in place before
+        /// the style is pushed into ImGui.
+        EditorPreferences.Load();
         EditorUIStyle.SetAccentColor();
         //SetFont(AssetsEngine._fontData);
 
-        ImGui.LoadIniSettingsFromDisk(ImGui.GetIO().IniFilename);
+        /// Window layout is project data too: the default ini name resolves next to the
+        /// exe, which changes per configuration and is wiped on rebuild. Null the name so
+        /// ImGui never writes there, and load/save Data/imgui.ini explicitly below.
+        unsafe { ImGui.GetIO().NativePtr->IniFilename = null; }
+        ImGui.LoadIniSettingsFromDisk(ExistingImGuiIniFile ?? ImGuiIniFile);
 
         EditorTabs.RegisterTabs();
         EditorTabs.LoadTabs();
@@ -37,6 +44,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         Engine.Engine.Instance.de_ClosingRequest += OnClosingRequest;
         Engine.Engine.Instance.de_NavBackRequest += OnNavBackRequest;
         Engine.Engine.Instance.de_Closing += EditorTabs.Closing;
+        /// Prepended, not appended: the renderer disposes itself from this same event and
+        /// that tears the ImGui context down, after which serializing the layout crashes.
+        Engine.Engine.Instance.de_Closing = SaveIni + Engine.Engine.Instance.de_Closing;
 
         Renderer.Instance.de_Dispose += Dispose;
 
@@ -47,10 +57,46 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         //ComponentManager.Instance.de_RegisterType += RegisterType;
         RegisterTypes();
 
-        EditorPreferences.Load();
         EditorShortcuts.Load();
         EditorPreferences.ApplyRendering();
         ApplyPreferredFont();
+    }
+
+    /// <summary>ImGui docking layout, stored with the project rather than the build output.</summary>
+    private static string ImGuiIniFile => Path.Combine(Dirs.Data, "imgui.ini");
+
+    /// <summary>
+    /// Existing layout to seed from on first run: older builds wrote imgui.ini next to the
+    /// working directory (repo root or the project folder), so a fresh Data/ copy would
+    /// otherwise start with a blank docking layout.
+    /// </summary>
+    private static string? ExistingImGuiIniFile {
+        get {
+            foreach (string candidate in new[] {
+                ImGuiIniFile,
+                Path.Combine(Directory.GetCurrentDirectory(), "imgui.ini"),
+                Path.Combine(AppContext.BaseDirectory, "imgui.ini"),
+            }) {
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// ImGui asks for an ini write through <see cref="ImGuiIOPtr.WantSaveIniSettings"/> when
+    /// a layout change settles; with no ini filename set it never saves on its own, so the
+    /// closing hook flushes any change made in the last seconds.
+    /// </summary>
+    private static void SaveIni () {
+        try {
+            Directory.CreateDirectory(Dirs.Data);
+            /// Serialize in memory and write from managed code: ImGui's own
+            /// SaveIniSettingsToDisk crashed when called from the window-closing event.
+            File.WriteAllText(ImGuiIniFile, ImGui.SaveIniSettingsToMemory());
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Log.log($"Could not save editor layout: {ex.Message}", LogType.warning);
+        }
     }
 
     public ImGuiController ImGUI = null!;
@@ -58,6 +104,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     private static readonly Dictionary<Type, Action<Component>> _drawers = new Dictionary<Type, Action<Component>>();
 
     private static readonly HashSet<object> _visiting = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+    /// <summary>
+    /// Reflection metadata, resolved once per type/member. The inspector runs on every frame
+    /// while a tab is open, and <c>GetMembers</c> + LINQ + <c>GetCustomAttributes</c> per node
+    /// per frame is what made the Graphics tab crawl: a handful of objects are cheap, a graph
+    /// that reaches the renderer internals is not.
+    /// </summary>
+    private static readonly Dictionary<Type, MemberInfo[]> _membersCache = new();
+    private static readonly Dictionary<Type, MemberInfo[]> _staticMembersCache = new();
+    private static readonly Dictionary<MemberInfo, Attribute[]> _attributesCache = new();
     private static int _depth = 0;
     private const int maxDepth = 32;
 
@@ -128,14 +184,35 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
 
-        /// Editor and game share the same input streams. A visible pointer means the
-        /// editor owns it (Esc released it, or the game never grabbed it): neutralize
-        /// gameplay input so hovering, clicking and typing never move the player.
-        /// While paused the scene view stays live for the editor camera.
+        /// Editor and game share the same input streams. Focus follows the click, like
+        /// Unity: the Game view owns the game's input until Escape releases it, and a
+        /// visible pointer — or any scene-view navigation — means the editor owns input,
+        /// so editing never reaches the running game. Clicking the Game view hands input
+        /// back. The viewport and gizmos read the raw pointer (Inputs.RawPressed*), which
+        /// the block below does not clear.
+        if (Engine.Engine.Instance.EngineState != EngineStates.Ready
+            || Inputs.Actions[Inputs.NavBack].pressedDown
+            || Inputs.Actions[Inputs.Exit].pressedDown)
+            isGameFocused = false;
+
+        /// Using the Scene view while playing hands input back to the editor. Without this
+        /// the game stayed focused (and the editor camera frozen) after one click on the
+        /// Game view, until Escape — there was no way back to scene navigation mid-play.
+        if (isGameFocused && Engine.Engine.Instance.EngineState == EngineStates.Ready
+            && isSceneUIHovered && Inputs.isMouseVisible)
+            isGameFocused = false;
+
         Inputs.isGameplayBlocked = Engine.Engine.Instance.IsEditor
-            && Inputs.isMouseVisible
-            && (Engine.Engine.Instance.EngineState == EngineStates.Ready || !isSceneUIHovered);
+            && (!isGameFocused || Inputs.isMouseVisible);
     }
+
+    /// <summary>
+    /// True while the Game view owns the game's input (its pointer capture). Set when the
+    /// Game view is clicked, cleared by Escape or by leaving play. Gameplay input is
+    /// neutralized whenever this is false, even if the camera hid the pointer for a drag.
+    /// </summary>
+    public static bool isGameFocused { get; private set; }
+    public static void SetGameplayFocus (bool focused) => isGameFocused = focused;
 
     /// <summary>
     /// Unattended screenshot hook: ENGINE_SELECT=objectname selects that object once the
@@ -312,7 +389,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         ImGuiIOPtr io = ImGui.GetIO();
         if (io.WantSaveIniSettings) {
-            ImGui.SaveIniSettingsToDisk(io.IniFilename);
+            SaveIni();
             io.WantSaveIniSettings = false;
         }
 
@@ -433,6 +510,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         _popupOwnerMin = ImGui.GetItemRectMin();
         _popupOwnerMax = ImGui.GetItemRectMax();
         _popupOwnerId = id;
+    }
+
+    /// <summary>
+    /// Pins a toolbar popup under the button that opened it. ImGui opens popups at the
+    /// click position, so the same button dropped its menu at a different offset depending
+    /// on where inside it was hit. Call before BeginPopup.
+    /// </summary>
+    public static void AlignPopupToOwner (string id) {
+        if (_popupOwnerId != id) return;
+        ImGui.SetNextWindowPos(new Vector2(_popupOwnerMin.X, _popupOwnerMax.Y));
     }
 
     private void DrawFileMenu () {
@@ -828,6 +915,15 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
     }
     public static void DrawObject (Type staticType) {
+        if (_nodeBudget <= 0) {
+            if (!_budgetWarned) {
+                _budgetWarned = true;
+                ImGui.TextDisabled("[inspector truncated: object graph too large]");
+            }
+            return;
+        }
+
+        _nodeBudget--;
         ImGui.PushID(staticType.GetHashCode());
 
         foreach (MemberInfo member in GetStaticMembersInOrder(staticType))
@@ -836,9 +932,14 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.PopID();
     }
     public static IEnumerable<MemberInfo> GetStaticMembersInOrder (Type type) {
-        return type.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+        if (_staticMembersCache.TryGetValue(type, out MemberInfo[]? cached)) return cached;
+
+        MemberInfo[] members = type.GetMembers(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
             .Where(x => x.MemberType == MemberTypes.Field || x.MemberType == MemberTypes.Property)
-            .OrderBy(x => x.MetadataToken);
+            .OrderBy(x => x.MetadataToken)
+            .ToArray();
+        _staticMembersCache[type] = members;
+        return members;
     }
 
 
@@ -862,17 +963,33 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             _ => false,
         };
 
-        Attribute[] attrs = member.GetCustomAttributes().ToArray();
+        if (!_attributesCache.TryGetValue(member, out Attribute[]? attrs)) {
+            attrs = member.GetCustomAttributes().ToArray();
+            _attributesCache[member] = attrs;
+        }
         if (attrs.OfType<Hide>().Any()) return;
 
         Type memberType = member is FieldInfo field ? field.FieldType : ((PropertyInfo)member).PropertyType;
+
+        /// Delegates are not editable, and walking one drags its Target — a closure that
+        /// captures the renderer or a scene object — into the inspector graph. That recursion
+        /// used to spend the whole node budget every frame the Graphics tab listed the
+        /// post-process stack, which is where the "3 FPS with the Graphics tab open" came from.
+        if (typeof(Delegate).IsAssignableFrom(memberType)) return;
+
         bool isAssetReference = typeof(IAsset).IsAssignableFrom(memberType);
         if (isAssetReference && (!isWritable || attrs.OfType<Readonly>().Any())) ImGui.BeginDisabled();
         object? drawn;
         if (isAssetReference) {
             drawn = DrawAssetReference(member.Name, value as IAsset, memberType);
             if (value is Material material && ImGui.TreeNodeEx($"Edit {member.Name}##Material", ImGuiTreeNodeFlags.DefaultOpen)) {
+                /// The inspector edits the uniform dictionary in place; Material.Set is what
+                /// normally raises Dirty, so the renderer kept applying its cached uniforms
+                /// and edits to smoothness/metallic showed no effect. Snapshot the uniforms
+                /// around the drawer and mark the material dirty when one changed.
+                Dictionary<string, object>? uniformsBefore = new(material.uniforms);
                 DrawObject(material);
+                if (MaterialValuesChanged(material, uniformsBefore)) material.Dirty = true;
                 ImGui.TreePop();
             }
         } else {
@@ -911,12 +1028,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     }
 
     public static IEnumerable<MemberInfo> GetMembersInOrder (Type? type) {
+        if (type is null) return Array.Empty<MemberInfo>();
+        if (_membersCache.TryGetValue(type, out MemberInfo[]? cached)) return cached;
+
         List<MemberInfo> result = new();
         List<Type> types = new();
 
-        while (type is not null && type != typeof(object)) {
-            types.Insert(0, type);
-            type = type.BaseType;
+        Type? current = type;
+        while (current is not null && current != typeof(object)) {
+            types.Insert(0, current);
+            current = current.BaseType;
         }
 
         foreach (Type t in types) {
@@ -934,7 +1055,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             }
         }
 
-        return result;
+        MemberInfo[] ordered = result.ToArray();
+        _membersCache[type] = ordered;
+        return ordered;
     }
 
     static unsafe object? DrawAssetReference (string label, IAsset? value, Type assetType) {
@@ -1195,6 +1318,14 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 ImGui.BeginDisabled();
                 temp_s = t.FullName ?? t.Name;
                 ImGui.InputText(label, ref temp_s, 256);
+                ImGui.EndDisabled();
+                break;
+            case Delegate del:
+                /// Shown as a read-only row. Recursing into a delegate walks its Target
+                /// closure and from there the whole owner object graph — see DrawMember.
+                ImGui.BeginDisabled();
+                string delegateName = del.GetType().Name;
+                ImGui.InputText(label, ref delegateName, 256);
                 ImGui.EndDisabled();
                 break;
             case MemberInfo mi:

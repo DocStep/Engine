@@ -84,6 +84,10 @@ public sealed class CameraEditor : Camera {
 
     [Hide] private const float _zoomSpeed = 0.1f;
 
+    /// <summary>Pitch limit for the editor camera, just short of straight up/down — see the
+    /// rotation handler: at exactly ±90° the LookAt basis is singular.</summary>
+    [Hide] private const float maxPitch = MathF.PI*0.5f - 0.002f;
+
     [Hide] private const float _focusTargetDistanceMin = 0f;
     [Hide] private const float _focusTargetDistanceMax = 100f;
     //private float _focusTargetDistance;
@@ -165,7 +169,7 @@ public sealed class CameraEditor : Camera {
 
         Vector3 dir = Vector3.Normalize(cameraOrbitCenterPos - CameraPos);
         yaw = -MathF.Atan2(dir.X, dir.Z);
-        pitch = MathF.Asin(dir.Y);
+        pitch = Math.Clamp(MathF.Asin(Math.Clamp(dir.Y, -1f, 1f)), -maxPitch, maxPitch);
         //Matrix4x4 cameraRot = Utils.Matrix4x4FromYawPitchRoll(yaw, pitch, 0f);
         Matrix4x4 cameraRot = GetRotationMatrix();
         forward = Vector3.Transform(Vector3.UnitZ, cameraRot);
@@ -182,15 +186,17 @@ public sealed class CameraEditor : Camera {
     public void Update () {
         if (SceneManager.ActiveScene is null) return;
 
-        /// While the game runs, it owns the pointer and the movement keys. The editor
-        /// camera must not rotate, fly or re-show the pointer — its idle branch calls
-        /// MouseShow, which would release the game's mouse lock whenever the scene
-        /// view happened to be hovered.
-        if (Engine.Engine.Instance.EngineState == EngineStates.Ready) return;
+        /// While the game view owns input, the editor camera must not rotate, fly or
+        /// re-show the pointer — its idle branch calls MouseShow, which would release the
+        /// game's mouse lock whenever the scene view happened to be hovered. With the
+        /// editor focused the viewport stays navigable during play, like Unity's Scene
+        /// view; a drag then locks the pointer itself (LockPointer) without handing the
+        /// game its input back.
+        if (Engine.Engine.Instance.EngineState == EngineStates.Ready && EditorUI.isGameFocused) return;
 
         FollowSelected();
 
-        float baseSpeed = Inputs.Actions[Shift].pressed ? _cameraSpeedShift : _cameraSpeed;
+        float baseSpeed = RawPressed(Shift) ? _cameraSpeedShift : _cameraSpeed;
         Vector3 cameraPosDelta = Vector3.Zero;
         Matrix4x4 cameraRot = GetRotationMatrix();
         position = CameraPos;
@@ -200,9 +206,9 @@ public sealed class CameraEditor : Camera {
         /// it passes over a floating panel — a raw-mode cursor that stopped being updated
         /// used to stay hidden and wedged at the panel's edge. Once no button is held, the
         /// pointer is handed back so the panel becomes clickable again.
-        bool cameraGesture = Inputs.Actions[RMB].pressed
-            || (Inputs.Actions[Alt].pressed && Inputs.Actions[LMB].pressed)
-            || Inputs.Actions[CameraDrag].pressed;
+        bool cameraGesture = RawPressed(RMB)
+            || (RawPressed(Alt) && RawPressed(LMB))
+            || RawPressed(CameraDrag);
 
         if (!EditorUI.Instance.isSceneUIHovered && !cameraGesture && !mouseBlocked) {
             focusing();
@@ -215,24 +221,30 @@ public sealed class CameraEditor : Camera {
         }
 
 
-        float dx = Inputs.MouseDelta.X;
-        float dy = Inputs.MouseDelta.Y;
+        float dx = WindowInput.MouseDelta.X;
+        float dy = WindowInput.MouseDelta.Y;
         Vector3 forward = Vector3.Transform(Vector3.UnitZ, cameraRot);
         Vector3 right = Vector3.Transform(Vector3.UnitX, cameraRot);
         Vector3 up = Vector3.Transform(Vector3.UnitY, cameraRot);
         float posDeltaL = MathF.Max(0, (cameraOrbitCenterPos - CameraPos).Length());
 
-        if ((Inputs.Actions[LMB].pressed && Inputs.Actions[Alt].pressed || Inputs.Actions[RMB].pressed) && !mouseBlocked) {
+        if ((RawPressed(LMB) && RawPressed(Alt) || RawPressed(RMB)) && !mouseBlocked) {
             float flipSign = 1f;
             yaw += -dx*_sensetivityMultiplier*_sensetivity*flipSign;
             pitch += -dy*_sensetivityMultiplier*_sensetivity;
-            pitch = Mathf.WrapAngle(pitch);
+            /// Never reach ±90°: there the view direction is parallel to the world up
+            /// vector, so LookAt's basis collapses to NaN and every object in the view
+            /// disappears or renders as garbage for a frame. WrapAngle also let the
+            /// camera keep rotating past vertical while worldUp was only recomputed on
+            /// move, so the view flipped upside down mid-orbit; clamping removes both
+            /// degenerate states.
+            pitch = Math.Clamp(pitch, -maxPitch, maxPitch);
 
             isFocusing = false;
         }
         
 
-        if (Inputs.Actions[Alt].pressed && Inputs.Actions[LMB].pressed && !mouseBlocked) {
+        if (RawPressed(Alt) && RawPressed(LMB) && !mouseBlocked) {
             /// Orbit Rotation
             cameraRot = Mathf.Matrix4x4FromYawPitchRoll(yaw, pitch, 0f);
 
@@ -244,8 +256,8 @@ public sealed class CameraEditor : Camera {
             forward = Vector3.Normalize(cameraOrbitCenterPos - position); /// unchanged, now correctly = +offset/|offset| = Transform(UnitZ, rotation) direction
             cameraPos = position;
 
-            Inputs.MouseHide();
-        } else if (Inputs.Actions[RMB].pressed && !mouseBlocked) {
+            LockPointer();
+        } else if (RawPressed(RMB) && !mouseBlocked) {
             /// Center Rotation
             cameraRot = Mathf.Matrix4x4FromYawPitchRoll(yaw, pitch, 0f);
             forward = Vector3.Transform(Vector3.UnitZ, cameraRot); /// was -UnitZ
@@ -255,13 +267,13 @@ public sealed class CameraEditor : Camera {
             if (orbitDistance < 0.01f) orbitDistance = 5f;
             cameraOrbitCenterPos = position + forward * orbitDistance;
 
-            Inputs.MouseHide();
-        } else if (Inputs.Actions[CameraDrag].pressedDown && !mouseBlocked) {
+            LockPointer();
+        } else if (RawPressedDown(CameraDrag) && !mouseBlocked) {
             /// Middle Mouse: drag to pan, clean click (no drag) to focus
             cameraDragStartX = Inputs.MousePos_Window.X;
             cameraDragStartY = Inputs.MousePos_Window.Y;
             isCameraDragging = false;
-        } else if (Inputs.Actions[CameraDrag].pressed && !mouseBlocked) {
+        } else if (RawPressed(CameraDrag) && !mouseBlocked) {
             float totalDx = Inputs.MousePos_Window.X - cameraDragStartX;
             float totalDy = Inputs.MousePos_Window.Y - cameraDragStartY;
             if (_clickDragThresholdPixels*_clickDragThresholdPixels < totalDx*totalDx + totalDy*totalDy) {
@@ -274,8 +286,8 @@ public sealed class CameraEditor : Camera {
             cameraOrbitCenterPos += cameraPosDelta;
             position = CameraPos;
 
-            Inputs.MouseHide();
-        } else if (Inputs.Actions[CameraDrag].pressedUp && !mouseBlocked) {
+            LockPointer();
+        } else if (RawPressedUp(CameraDrag) && !mouseBlocked) {
             if (!isCameraDragging) {
                 TryFocusOnPoint(Inputs.MousePos_Window.X, Inputs.MousePos_Window.Y, Windows.Window.Size.X, Windows.Window.Size.Y);
             }
@@ -287,7 +299,7 @@ public sealed class CameraEditor : Camera {
         }
 
 
-        if (Inputs.Actions[Inputs.CameraFocus].pressedDown) 
+        if (RawPressedDown(Inputs.CameraFocus)) 
             if (Gizmos._gizmo_Selected.go_selected is not null) 
                 FocusAtPoint(Gizmos._gizmo_Selected.go_selected.Transform.Position);
 
@@ -297,19 +309,19 @@ public sealed class CameraEditor : Camera {
             isFocusing = false;
         }
 
-        if (Inputs.Actions[Reset].pressedDown) SetTransformDefault();
-        if (Inputs.Actions[CameraFocusMaterial].pressedDown) SetTransformMaterialPreview();
+        if (RawPressedDown(Reset)) SetTransformDefault();
+        if (RawPressedDown(CameraFocusMaterial)) SetTransformMaterialPreview();
 
         /// Select
         if (!EditorUI.Instance.isUIClick) {
             if (GetRayMouse(out Ray ray)) {
-                if (Inputs.Actions[LMB].pressedDown && !Inputs.Actions[Alt].pressed && !Inputs.Actions[RMB].pressed
+                if (RawPressedDown(LMB) && !RawPressed(Alt) && !RawPressed(RMB)
                     && !Gizmos._gizmo_Selected.isInteracting) {
                     Raycast.RaycastSceneMesh(SceneManager.ActiveScene, ray, out MeshComponent? hitMeshComp, out Vector3 hitPos, out Vector3 hitNormal);
                     if (hitMeshComp is not null) {
-                        if (Inputs.Actions[Inputs.Ctrl].pressed) Gizmos._gizmo_Selected.ToggleSelected(hitMeshComp.gameObject);
+                        if (RawPressed(Inputs.Ctrl)) Gizmos._gizmo_Selected.ToggleSelected(hitMeshComp.gameObject);
                         else Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
-                    } else if (!Inputs.Actions[Inputs.Ctrl].pressed) {
+                    } else if (!RawPressed(Inputs.Ctrl)) {
                         Gizmos._gizmo_Selected.UpdateSelected(null);
                     }
                 }
@@ -320,14 +332,16 @@ public sealed class CameraEditor : Camera {
         focusing();
         
         /// Move. Ctrl chords belong to editor shortcuts (Ctrl+S saves, Ctrl+Z undoes);
-        /// WASD must not also fly the camera while a modifier is held.
-        if (!Inputs.Actions[Inputs.Ctrl].pressed) {
-            if (Inputs.Actions[MoveForward].pressed) cameraPosDelta += forward;
-            if (Inputs.Actions[MoveBack].pressed) cameraPosDelta += -forward;
-            if (Inputs.Actions[MoveRight].pressed) cameraPosDelta += right;
-            if (Inputs.Actions[MoveLeft].pressed) cameraPosDelta += -right;
-            if (Inputs.Actions[MoveUp].pressed) cameraPosDelta += up;
-            if (Inputs.Actions[MoveDown].pressed) cameraPosDelta += -up;
+        /// WASD must not also fly the camera while a modifier is held. During play the
+        /// game reads WASD too, so the viewport only navigates by mouse (orbit/pan/zoom)
+        /// instead of dragging the camera along with the player.
+        if (!RawPressed(Inputs.Ctrl) && Engine.Engine.Instance.EngineState != EngineStates.Ready) {
+            if (RawPressed(MoveForward)) cameraPosDelta += forward;
+            if (RawPressed(MoveBack)) cameraPosDelta += -forward;
+            if (RawPressed(MoveRight)) cameraPosDelta += right;
+            if (RawPressed(MoveLeft)) cameraPosDelta += -right;
+            if (RawPressed(MoveUp)) cameraPosDelta += up;
+            if (RawPressed(MoveDown)) cameraPosDelta += -up;
             move();
         }
 
@@ -374,6 +388,15 @@ public sealed class CameraEditor : Camera {
             UpdateWorldUp();
         }
     }
+
+
+    /// <summary>
+    /// Reserves the pointer for a drag (raw mode), so it does not leave the window while
+    /// orbiting or panning. Gameplay stays blocked for the duration through
+    /// <see cref="EditorUI.isGameFocused"/>, not through pointer visibility, so the game
+    /// does not take the drag for its own input.
+    /// </summary>
+    private static void LockPointer () => Inputs.MouseHide();
 
 
     public override Matrix4x4 GetRotationMatrix () {

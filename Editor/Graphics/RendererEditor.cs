@@ -51,7 +51,7 @@ public class RendererEditor : Renderer {
         _mat_SelectionOutline = new Material(_sh_SelectionOutline);
         _mat_SelectionOutline.SetVector3(uColor, Constants.cyan);
         _mat_SelectionOutline.SetFloat(uAlpha, 1f);
-        _mat_SelectionOutline.SetFloat("uThickness", 3f);
+        _mat_SelectionOutline.SetFloat("uThickness", 2f);
         _selectionOutlinePass = new PostProcessPass(_mat_SelectionOutline) {
             Ldr = true,
             OnApply = shader => {

@@ -80,6 +80,10 @@ public sealed class RenderQueue {
             ref readonly RenderData next = ref this[end];
             if (!ReferenceEquals(next.mesh, first.mesh) || next.indexOffset != first.indexOffset
                 || next.indexCount != first.indexCount || next.primitiveType != first.primitiveType) break;
+
+            /// Shading is a per-draw uniform, so an instanced run can only batch draws that
+            /// agree on it.
+            if (next.shading != first.shading || next.shadingAngle != first.shadingAngle) break;
             if (depthGrouping) {
                 /// Depth passes bind one shared depth material, so differing materials don't split
                 /// a run — but a run must still never reach across the opaque/transparent boundary

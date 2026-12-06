@@ -11,7 +11,7 @@ public class SceneTab : IEditorTab {
 
     public void Draw () {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
-        ImGui.Begin(Name);
+        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
         /// Pop before any popup: style vars are global, and a zero-padding context menu is unreadable
         ImGui.PopStyleVar();
 

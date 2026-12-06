@@ -563,6 +563,8 @@ public class Renderer {
 
         Shader shader = BindMaterial(info.material);
         shader.SetMatrix4x4(uModel, info.model);
+        shader.SetInt(uShadingMode, info.shading);
+        shader.SetFloat(uShadingAngle, info.shadingAngle);
 
         info.mesh.Draw(info.indexOffset, info.indexCount, info.primitiveType);
     }
@@ -581,7 +583,9 @@ public class Renderer {
             instanceModelScratch[i] = info.model;
         }
 
-        BindMaterial(first.material);
+        Shader shader = BindMaterial(first.material);
+        shader.SetInt(uShadingMode, first.shading);
+        shader.SetFloat(uShadingAngle, first.shadingAngle);
 
         first.mesh.DrawInstanced(new ReadOnlySpan<Matrix4x4>(instanceModelScratch, 0, runLength),
             first.indexOffset, first.indexCount, first.primitiveType);
@@ -681,11 +685,14 @@ public class Renderer {
     void DrawShadowPasses () {
         SunShadowLight = null;
         Array.Clear(PointShadows.Slots);
-        if (!Lighting.UseShadow || !Settings.Shadows) return;
+        if (!Lighting.UseShadow) return;
 
-        if (Shadow.Size != Settings.ShadowResolution) Shadow.Resize(Settings.ShadowResolution);
-
-        DrawSunShadowPass();
+        /// The sun and point toggles are independent: turning sun shadows off must not
+        /// silently disable point-light shadows (the Graphics tab shows them separately).
+        if (Settings.Shadows) {
+            if (Shadow.Size != Settings.ShadowResolution) Shadow.Resize(Settings.ShadowResolution);
+            DrawSunShadowPass();
+        }
         if (Settings.PointShadows) DrawPointShadowPass();
 
         GL.CullFace(TriangleFace.Back);

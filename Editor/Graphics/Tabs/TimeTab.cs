@@ -10,7 +10,7 @@ public class TimeTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin(Name);
+        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
 

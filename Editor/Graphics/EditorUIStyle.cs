@@ -17,7 +17,7 @@ namespace Editor.Graphics;
 public static class EditorUIStyle {
 
     /// <summary>Accent: muted terracotta, brightened enough to read on graphite.</summary>
-    [DrawColor] public static Vector4 AccentColor = new Vector4(0.80f, 0.47f, 0.32f, 1);
+    [DrawColor] public static Vector4 AccentColor = new Vector4(0.80f, 1f, 1f, 1);
     /// <summary>Base surface: warm near-black graphite.</summary>
     [DrawColor] public static Vector4 BackgroundColor = new Vector4(0.078f, 0.076f, 0.073f, 1);
     /// <summary>Raised surfaces: headers, buttons, inputs.</summary>
@@ -176,6 +176,39 @@ public static class EditorUIStyle {
         for (int i = 0; i < current.Length; i++)
             if (snapshot[i] != current[i]) return true;
         return false;
+    }
+
+    /// <summary>
+    /// The persisted palette. <see cref="EditorPreferences"/> stores one of these in
+    /// <c>Data/EditorSettings.json</c>; it is applied on load before
+    /// <see cref="SetAccentColor"/> pushes the colors into ImGui.
+    /// </summary>
+    public class StyleData {
+        public Vector4 Accent = AccentColor;
+        public Vector4 Background = BackgroundColor;
+        public Vector4 Ambient = AmbientColor;
+        public Vector4 Ink = InkColor;
+        public Vector4 MutedText = MutedTextColor;
+        public Vector4 Line = LineColor;
+        public Vector4 PopupBackground = PopupBackgroundColor;
+        public Vector4 PopupBorder = PopupBorderColor;
+    }
+
+    /// <summary>Current palette, for saving.</summary>
+    public static StyleData Capture () => new();
+
+    /// <summary>Restores a saved palette. A missing section keeps the built-in defaults.</summary>
+    public static void Apply (StyleData? style) {
+        if (style is null) return;
+
+        AccentColor = style.Accent;
+        BackgroundColor = style.Background;
+        AmbientColor = style.Ambient;
+        InkColor = style.Ink;
+        MutedTextColor = style.MutedText;
+        LineColor = style.Line;
+        PopupBackgroundColor = style.PopupBackground;
+        PopupBorderColor = style.PopupBorder;
     }
 
 }

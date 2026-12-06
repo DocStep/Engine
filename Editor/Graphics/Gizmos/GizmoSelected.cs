@@ -65,6 +65,8 @@ public class GizmoSelected : IDisposable {
     private Vector3 scaleDragStart;
     private float rotationDragAngle;
     private float scaleDragStartPosition;
+    /// <summary>Pointer position at press for the uniform-scale handle; it drags in screen space.</summary>
+    private Vector2 scaleDragStartMouse;
     private int scaleDragComponent;
 
     /// Draw Gizmos
@@ -101,7 +103,7 @@ public class GizmoSelected : IDisposable {
 
         /// Snapshot every selected transform before the gizmo handlers run, so a drag can
         /// move/rotate/scale the whole selection and undo can restore it in one step.
-        if (Inputs.Actions[Inputs.LMB].pressedDown) CaptureDragStarts();
+        if (Inputs.RawPressedDown(Inputs.LMB)) CaptureDragStarts();
 
         shader = AssetsEngine._sh_Unlit;
         Transform tr_obj = go_selected.Transform;
@@ -165,7 +167,7 @@ public class GizmoSelected : IDisposable {
                 /// Ray-dependent picking/dragging only below this point
                 if (suppressSelectionClick) break;
                 if (!rayTrue) {
-                    if (selectedPositionMode != SelectedPositionGizmoMode.None && !Inputs.Actions[Inputs.LMB].pressed) {
+                    if (selectedPositionMode != SelectedPositionGizmoMode.None && !Inputs.RawPressed(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.None;
                         if (isMouseBlocked) {
                             isMouseBlocked = false;
@@ -179,7 +181,7 @@ public class GizmoSelected : IDisposable {
                 Vector3? axisPickXPos = TryPickCapsule(gizmoRight, _axisLength, _axisRadius);
                 if (axisPickXPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.X;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.X;
                         selectedDragMargin = _objPos - axisPickXPos.Value;
                     }
@@ -188,7 +190,7 @@ public class GizmoSelected : IDisposable {
                 Vector3? axisPickYPos = TryPickCapsule(gizmoUp, _axisLength, _axisRadius);
                 if (axisPickYPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.Y;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.Y;
                         selectedDragMargin = _objPos - axisPickYPos.Value;
                     }
@@ -197,7 +199,7 @@ public class GizmoSelected : IDisposable {
                 Vector3? axisPickZPos = TryPickCapsule(gizmoForward, _axisLength, _axisRadius);
                 if (axisPickZPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.Z;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.Z;
                         selectedDragMargin = _objPos - axisPickZPos.Value;
                     }
@@ -207,7 +209,7 @@ public class GizmoSelected : IDisposable {
                 Vector3? squarePickXYPos = TryPickQuad(quadXYOffset, gizmoForward, gizmoRight, gizmoUp);
                 if (squarePickXYPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.XY;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.XY;
                         selectedDragMargin = _objPos - squarePickXYPos.Value;
                     }
@@ -216,7 +218,7 @@ public class GizmoSelected : IDisposable {
                 Vector3? squarePickXZPos = TryPickQuad(quadXZOffset, gizmoUp, gizmoRight, gizmoForward);
                 if (squarePickXZPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.XZ;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.XZ;
                         selectedDragMargin = _objPos - squarePickXZPos!.Value;
                     }
@@ -225,19 +227,19 @@ public class GizmoSelected : IDisposable {
                 Vector3? squarePickYZPos = TryPickQuad(quadYZOffset, gizmoRight, gizmoUp, gizmoForward);
                 if (squarePickYZPos is not null) {
                     selectedPositionOverMode = SelectedPositionGizmoMode.YZ;
-                    if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                    if (Inputs.RawPressedDown(Inputs.LMB)) {
                         selectedPositionMode = SelectedPositionGizmoMode.YZ;
                         selectedDragMargin = _objPos - squarePickYZPos!.Value;
                     }
                 }
 
-                if (Inputs.Actions[Inputs.LMB].pressedDown) {
+                if (Inputs.RawPressedDown(Inputs.LMB)) {
                     if (selectedPositionMode != SelectedPositionGizmoMode.None)
                         isMouseBlocked |= true;
                     selectedDragPos = _objPos;
                     selectedDragRot = _objRot;
                 }
-                if (Inputs.Actions[Inputs.LMB].pressed) {
+                if (Inputs.RawPressed(Inputs.LMB)) {
                     /// Hold
                     if (selectedPositionMode != SelectedPositionGizmoMode.None) {
                         Vector3? pos = null;
@@ -274,7 +276,7 @@ public class GizmoSelected : IDisposable {
                             }
                         }
                     }
-                } else if (Inputs.Actions[Inputs.LMB].pressedUp) {
+                } else if (Inputs.RawPressedUp(Inputs.LMB)) {
                     /// Release — one undo step for the whole drag
                     selectedPositionMode = SelectedPositionGizmoMode.None;
                     if (isMouseBlocked) {
@@ -462,7 +464,7 @@ public class GizmoSelected : IDisposable {
 
                 SelectedRotationGizmoMode mode = (SelectedRotationGizmoMode)(axisIndex + 1);
                 selectedRotationOverMode = mode;
-                if (!Inputs.Actions[Inputs.LMB].pressedDown) continue;
+                if (!Inputs.RawPressedDown(Inputs.LMB)) continue;
 
                 selectedRotationMode = mode;
                 rotationDragAxis = axis;
@@ -476,7 +478,7 @@ public class GizmoSelected : IDisposable {
         }
 
         if (selectedRotationMode == SelectedRotationGizmoMode.None) return;
-        if (!Inputs.Actions[Inputs.LMB].pressed) {
+        if (!Inputs.RawPressed(Inputs.LMB)) {
             selectedRotationMode = SelectedRotationGizmoMode.None;
             isMouseBlocked = false;
             CameraEditor.Instance?.UnblockMouse(this);
@@ -519,13 +521,29 @@ public class GizmoSelected : IDisposable {
 
         float length = distance*_axisLength*1.7f;
         float radius = distance*_axisRadius*1.4f;
-        if (selectedScaleMode == SelectedScaleGizmoMode.None && rayTrue) {
+        float centerRadius = distance*_axisRadius*0.8f;
+
+        /// The centre cube sits where all three axis lines meet, so it is tested first:
+        /// otherwise a click on it would start whichever axis happens to pass underneath.
+        if (selectedScaleMode == SelectedScaleGizmoMode.None && rayTrue
+            && Raycast.IntersectSphere(ray.Origin, ray.Direction, position, centerRadius) is not null) {
+            selectedScaleOverMode = SelectedScaleGizmoMode.All;
+            if (Inputs.RawPressedDown(Inputs.LMB)) {
+                selectedScaleMode = SelectedScaleGizmoMode.All;
+                scaleDragStart = transform.LocalScale;
+                scaleDragStartMouse = Inputs.MousePos_Window;
+                isMouseBlocked = true;
+                CameraEditor.Instance?.BlockMouse(this);
+            }
+        }
+
+        if (selectedScaleMode == SelectedScaleGizmoMode.None && selectedScaleOverMode == SelectedScaleGizmoMode.None && rayTrue) {
             for (int axisIndex = 0; axisIndex < 3; axisIndex++) {
                 Vector3 axis = GetGizmoAxis(axisIndex, transform);
                 if (TryPickAxis(ray, position, axis, length, radius) is null) continue;
 
                 selectedScaleOverMode = (SelectedScaleGizmoMode)(axisIndex + 2);
-                if (!Inputs.Actions[Inputs.LMB].pressedDown) continue;
+                if (!Inputs.RawPressedDown(Inputs.LMB)) continue;
 
                 selectedScaleMode = selectedScaleOverMode;
                 scaleDragAxis = axis;
@@ -540,7 +558,7 @@ public class GizmoSelected : IDisposable {
         }
 
         if (selectedScaleMode == SelectedScaleGizmoMode.None) return;
-        if (!Inputs.Actions[Inputs.LMB].pressed) {
+        if (!Inputs.RawPressed(Inputs.LMB)) {
             selectedScaleMode = SelectedScaleGizmoMode.None;
             isMouseBlocked = false;
             CameraEditor.Instance?.UnblockMouse(this);
@@ -548,6 +566,24 @@ public class GizmoSelected : IDisposable {
             RecordTransformUndo("scale");
             return;
         }
+
+        /// Uniform scale reads the pointer in screen space — the axis-free handle has no
+        /// line to project onto. 100 pixels of upward drag doubles the size.
+        if (selectedScaleMode == SelectedScaleGizmoMode.All) {
+            float uniformFactor = 1f + (scaleDragStartMouse.Y - Inputs.MousePos_Window.Y)*0.01f;
+            uniformFactor = MathF.Max(0.001f, uniformFactor);
+            if (IsControlHeld()) uniformFactor = MathF.Max(0.1f, MathF.Round(uniformFactor/0.1f)*0.1f);
+            if (dragStarts.Count == 0) {
+                transform.LocalScale = scaleDragStart*uniformFactor;
+                return;
+            }
+            for (int i = 0; i < dragStarts.Count; i++) {
+                DragStart start = dragStarts[i];
+                start.transform.LocalScale = start.scale*uniformFactor;
+            }
+            return;
+        }
+
         if (!rayTrue) return;
 
         Vector3? currentPoint = Raycast.ClosestPointRayToAxis(ray, position, scaleDragAxis);
@@ -624,6 +660,15 @@ public class GizmoSelected : IDisposable {
             shader.SetMatrix4x4(uModel, handleModel);
             AssetsEngine._mesh_Cube.Draw();
         }
+
+        /// Uniform scale: a small cube on the pivot that grows every axis at once.
+        shader.SetMatrix4x4(uModel, Matrix4x4.CreateScale(handleSize*0.9f)*basis
+            *Matrix4x4.CreateTranslation(position));
+        bool centerHighlighted = selectedScaleMode == SelectedScaleGizmoMode.All
+            || selectedScaleOverMode == SelectedScaleGizmoMode.All;
+        shader.SetVector3(uColor, centerHighlighted ? Constants.yellow : Constants.lightGray);
+        shader.SetFloat(uAlpha, _alpha);
+        AssetsEngine._mesh_Cube.Draw();
     }
 
     private Vector3 GetGizmoAxis (int axisIndex, Transform transform) {
@@ -791,7 +836,7 @@ public class GizmoSelected : IDisposable {
 
     /// <summary>Replaces the selection with <paramref name="go"/> (null clears it).</summary>
     public void UpdateSelected (GameObject? go, bool fromSceneClick = false) {
-        skipSelectionClick = fromSceneClick && Inputs.Actions[Inputs.LMB].pressedDown;
+        skipSelectionClick = fromSceneClick && Inputs.RawPressedDown(Inputs.LMB);
         selection.Clear();
         if (go is not null) {
             MeshComponent? meshComp = go.GetComponent<MeshComponent>();

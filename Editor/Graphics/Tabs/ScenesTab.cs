@@ -20,7 +20,7 @@ public class ScenesTab : IEditorTab {
     private static List<string>? _sceneFiles;
 
     public void Draw () {
-        bool visible = ImGui.Begin(Name);
+        bool visible = ImGui.Begin(Name, EditorTabs.TabWindowFlags);
         EditorUI.DrawTabContext(this);
 
         if (!visible) {

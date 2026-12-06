@@ -115,6 +115,40 @@ public static class Inputs {
     };
 
 
+    /// <summary>
+    /// Evaluates an action against the window state, ignoring <see cref="isGameplayBlocked"/>.
+    /// Editor tools (the viewport camera, gizmo handles) keep using the mouse while a visible
+    /// pointer blocks gameplay; <see cref="Actions"/> is already zeroed for the game by then.
+    /// </summary>
+    public static bool RawPressed (string action) {
+        if (Actions is null || !Actions.TryGetValue(action, out InputsGroup? group)) return false;
+        for (int k = 0; k < group.Keys.Count; k++)
+            if (WindowInput.GetKey(group.Keys[k])) return true;
+        return false;
+    }
+
+    public static bool RawPressedDown (string action) {
+        if (Actions is null || !Actions.TryGetValue(action, out InputsGroup? group)) return false;
+        for (int k = 0; k < group.Keys.Count; k++) {
+            Keys key = group.Keys[k];
+            /// Wheel keys are pulsed by the window for a single frame, never down-then-up.
+            if (key is Keys.WheelUp or Keys.WheelDown) {
+                if (WindowInput.GetKey(key)) return true;
+                continue;
+            }
+            if (WindowInput.GetKeyDown(key)) return true;
+        }
+        return false;
+    }
+
+    public static bool RawPressedUp (string action) {
+        if (Actions is null || !Actions.TryGetValue(action, out InputsGroup? group)) return false;
+        for (int k = 0; k < group.Keys.Count; k++)
+            if (WindowInput.GetKeyUp(group.Keys[k])) return true;
+        return false;
+    }
+
+
     public const string LMB = nameof(LMB);
     public const string RMB = nameof(RMB);
     public const string WheelButton = nameof(WheelButton);

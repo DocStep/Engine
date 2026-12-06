@@ -29,6 +29,13 @@ public static class Windows {
 
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
+        Graphics.GraphicsApi requested = Graphics.StartupGraphicsBackend.Resolve();
+        if (requested == Graphics.GraphicsApi.Vulkan) {
+            /// The renderer (shaders, render queue, post-process, ImGui backend) is OpenGL
+            /// only; selecting Vulkan starts OpenGL instead of failing at GL initialization.
+            Log.log("Vulkan graphics API requested, but this engine build only implements the OpenGL renderer. Starting OpenGL.", LogType.warning);
+        }
+
         /// The window starts hidden and is shown once the first frame is already in the back
         /// buffer (see UpdateAlways): showing it on Load left the user staring at an empty
         /// frame, then a black one, while the renderer and the start scene initialized.
@@ -40,7 +47,8 @@ public static class Windows {
             WinLib.SetDarkTitleBar(Window);
             if (Environment.GetEnvironmentVariable("ENGINE_WINDOW_EARLY") == "1") {
                 _shown = true;
-                Window.IsVisible = true;
+                if (!Engine.Instance.LaunchNoFocus || !WinLib.ShowWithoutActivation(Window))
+                    Window.IsVisible = true;
             }
         };
 
@@ -92,14 +100,29 @@ public static class Windows {
     private static bool _shown;
     private static int _framesUntilShow = 2;
 
+    /// <summary>
+    /// ENGINE_HIDDEN=1 never shows the window. Unattended runs (ENGINE_BENCH, ENGINE_SHOT)
+    /// still render and screenshot, but nothing appears on the desktop and no focus moves —
+    /// a background verification run cannot take the user's active window away.
+    /// </summary>
+    private static readonly bool AlwaysHidden =
+        Environment.GetEnvironmentVariable("ENGINE_HIDDEN") is "1" or "true";
+
     private static void UpdateAlways () {
         /// Show on the second frame, i.e. after the first frame has been drawn and swapped:
         /// the user never sees an empty or black window during startup.
         if (!_shown) {
-            _framesUntilShow--;
-            if (_framesUntilShow <= 0) {
+            if (AlwaysHidden) {
                 _shown = true;
-                Window.IsVisible = true;
+            } else {
+                _framesUntilShow--;
+                if (_framesUntilShow <= 0) {
+                    _shown = true;
+                    /// -nofocus shows the window without activating it (background runs); a
+                    /// normal launch takes focus the way it always did.
+                    bool shownQuietly = Engine.Instance.LaunchNoFocus && WinLib.ShowWithoutActivation(Window);
+                    if (!shownQuietly) Window.IsVisible = true;
+                }
             }
         }
 

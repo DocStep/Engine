@@ -94,15 +94,7 @@ public class Material : IAsset<Material>, IOnLoaded {
 
     /// Scalar and vector uniforms. Skipped when nothing changed.
     protected virtual void ApplyUniforms () {
-        foreach (var kv in uniforms) {
-            switch (kv.Value) {
-                case int i: shader.SetInt(kv.Key, i); break;
-                case float f: shader.SetFloat(kv.Key, f); break;
-                case Vector2 v2: shader.SetVector2(kv.Key, v2); break;
-                case Vector3 v3: shader.SetVector3(kv.Key, v3); break;
-                case Vector4 v4: shader.SetVector4(kv.Key, v4); break;
-            }
-        }
+        foreach (var kv in uniforms) UploadUniform(shader, kv.Key, kv.Value);
     }
 
     /// Always runs: texture units are global GL state and other passes overwrite them.
@@ -119,16 +111,46 @@ public class Material : IAsset<Material>, IOnLoaded {
     /// shared between many materials, so each draw uploads its own values.
     /// </summary>
     public void ApplyTo (Shader target) {
-        foreach (var kv in uniforms) {
-            switch (kv.Value) {
-                case int i: target.SetInt(kv.Key, i); break;
-                case float f: target.SetFloat(kv.Key, f); break;
-                case Vector2 v2: target.SetVector2(kv.Key, v2); break;
-                case Vector3 v3: target.SetVector3(kv.Key, v3); break;
-                case Vector4 v4: target.SetVector4(kv.Key, v4); break;
-            }
-        }
+        foreach (var kv in uniforms) UploadUniform(target, kv.Key, kv.Value);
         foreach (var kv in textures) target.SetTexture(kv.Key, kv.Value);
+    }
+
+    /// <summary>
+    /// Uploads one uniform, accepting the value types the asset loader produces. Newtonsoft
+    /// has no float scalar, so a material read from disk holds <c>long</c>/<c>double</c> (and
+    /// the vector uniforms of assets loaded outside a scene arrive as <c>JObject</c>). The old
+    /// switch matched only exact CLR types and silently dropped everything else: color worked
+    /// (it deserializes as a typed <see cref="Vector3"/>) while smoothness, metallic and every
+    /// other scalar stayed at the shader's default, so editing them "did nothing".
+    /// </summary>
+    private static void UploadUniform (Shader target, string name, object value) {
+        switch (value) {
+            case int i: target.SetInt(name, i); break;
+            case float f: target.SetFloat(name, f); break;
+            case double d: target.SetFloat(name, (float)d); break;
+            case long l: target.SetInt(name, (int)l); break;
+            case Vector2 v2: target.SetVector2(name, v2); break;
+            case Vector3 v3: target.SetVector3(name, v3); break;
+            case Vector4 v4: target.SetVector4(name, v4); break;
+            case Newtonsoft.Json.Linq.JObject json: UploadJsonUniform(target, name, json); break;
+        }
+    }
+
+    /// <summary>Converts a raw JSON value to whatever the target program declares.</summary>
+    private static void UploadJsonUniform (Shader target, string name, Newtonsoft.Json.Linq.JObject value) {
+        if (!target.ActiveUniforms.TryGetValue(name, out UniformInfo info)) return;
+        switch (info.Type) {
+            case Silk.NET.OpenGL.UniformType.Int or Silk.NET.OpenGL.UniformType.Bool:
+                target.SetInt(name, value.ToObject<int>()); break;
+            case Silk.NET.OpenGL.UniformType.Float:
+                target.SetFloat(name, value.ToObject<float>()); break;
+            case Silk.NET.OpenGL.UniformType.FloatVec2:
+                target.SetVector2(name, value.ToObject<Vector2>()); break;
+            case Silk.NET.OpenGL.UniformType.FloatVec3:
+                target.SetVector3(name, value.ToObject<Vector3>()); break;
+            case Silk.NET.OpenGL.UniformType.FloatVec4:
+                target.SetVector4(name, value.ToObject<Vector4>()); break;
+        }
     }
 
 

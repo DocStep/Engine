@@ -44,7 +44,7 @@ public class ExplorerTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin("Explorer");
+        ImGui.Begin("Explorer", EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
 

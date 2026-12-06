@@ -65,6 +65,12 @@ public class Engine : IDisposable {
     /// <summary>Whether this engine was started in editor mode.</summary>
     public bool IsEditor => isEditorLaunch;
 
+    /// <summary>
+    /// Started with <c>-nofocus</c>: the window is shown without becoming the active window,
+    /// so a background run (build, screenshot, long benchmark) never steals focus.
+    /// </summary>
+    public bool LaunchNoFocus => launchOptions.NoFocus;
+
     /// <summary>Configured frame cap in frames per second; 0 = uncapped.</summary>
     private static double fpsMax;
     /// <summary>The active frame cap (0 = uncapped).</summary>
@@ -82,6 +88,10 @@ public class Engine : IDisposable {
         isEditorLaunch = launchOptions.IsEditor || entryPoint?.Editor == true;
         ArgsUtils.Init(launchOptions.Arguments);
         if (isEditorLaunch) ArgsUtils.isEditor = true;
+        /// -vulkan / -opengl override the persisted Graphics-tab choice for this launch only.
+        Graphics.StartupGraphicsBackend.CommandLineOverride = launchOptions.Vulkan ? Graphics.GraphicsApi.Vulkan
+            : launchOptions.OpenGL ? Graphics.GraphicsApi.OpenGL
+            : null;
 
         CrashHandler.Init();
         ThreadUtils.Init();

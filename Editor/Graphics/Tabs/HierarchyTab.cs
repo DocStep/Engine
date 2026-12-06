@@ -27,7 +27,7 @@ public class HierarchyTab : IEditorTab {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(6f, 6f));
         ImGui.PushStyleVar(ImGuiStyleVar.IndentSpacing, 10f);
         ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(4f, ImGui.GetStyle().FramePadding.Y));
-        ImGui.Begin(Name);
+        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
 

@@ -2,20 +2,34 @@ namespace Engine;
 
 
 public sealed class EngineLaunchOptions {
-    private EngineLaunchOptions (string[] arguments, bool editor, string? scenePath, string? projectRoot) {
+    private EngineLaunchOptions (string[] arguments, bool editor, bool noFocus, string? scenePath, string? projectRoot,
+        bool vulkan, bool openGL) {
         Arguments = arguments;
         IsEditor = editor;
+        NoFocus = noFocus;
         ScenePath = scenePath;
         ProjectRoot = projectRoot;
+        Vulkan = vulkan;
+        OpenGL = openGL;
     }
 
     public string[] Arguments { get; }
     public bool IsEditor { get; }
+    /// <summary>Show the window without activating it, so a background run never steals focus.</summary>
+    public bool NoFocus { get; }
     public string? ScenePath { get; }
     public string? ProjectRoot { get; }
 
+    /// <summary><c>-vulkan</c>: force the Vulkan graphics API for this launch.</summary>
+    public bool Vulkan { get; }
+    /// <summary><c>-opengl</c>: force the OpenGL graphics API for this launch.</summary>
+    public bool OpenGL { get; }
+
     public static EngineLaunchOptions Parse (string[] arguments) {
         bool editor = false;
+        bool noFocus = false;
+        bool vulkan = false;
+        bool openGL = false;
         string? scenePath = null;
         string? projectRoot = null;
 
@@ -23,6 +37,12 @@ public sealed class EngineLaunchOptions {
             string argument = arguments[i];
             if (argument == "-editor") {
                 editor = true;
+            } else if (argument == "-nofocus") {
+                noFocus = true;
+            } else if (argument == "-vulkan") {
+                vulkan = true;
+            } else if (argument == "-opengl") {
+                openGL = true;
             } else if (argument == "-scene") {
                 if (i + 1 >= arguments.Length || arguments[i + 1].StartsWith('-'))
                     throw new ArgumentException($"{argument} requires a scene name or path.");
@@ -42,6 +62,6 @@ public sealed class EngineLaunchOptions {
             }
         }
 
-        return new EngineLaunchOptions(arguments, editor, scenePath, projectRoot);
+        return new EngineLaunchOptions(arguments, editor, noFocus, scenePath, projectRoot, vulkan, openGL);
     }
 }

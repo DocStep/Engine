@@ -28,7 +28,7 @@ public class RenderSettings {
     public int ShadowResolution = 2048;
 
     [InspectorName("Point shadows")]
-    public bool PointShadows = false;
+    public bool PointShadows = true;
 
     [InspectorName("Ambient occlusion")]
     public bool SSAO = true;
@@ -61,6 +61,14 @@ public class RenderSettings {
     /// </summary>
     [InspectorName("Render mode")]
     public RenderMode Mode = RenderMode.Raster;
+
+    /// <summary>
+    /// Graphics API to start with; applies on the next launch. The renderer currently ships
+    /// only the OpenGL path, so Vulkan is remembered and reported at startup but falls back
+    /// to OpenGL until that backend is implemented. <c>-vulkan</c> forces it for one launch.
+    /// </summary>
+    [InspectorName("Graphics API (next launch)")]
+    public GraphicsApi Backend = GraphicsApi.OpenGL;
 
     [InspectorName("RT resolution")]
     [Range(0.25f, 1f)]
@@ -101,6 +109,7 @@ public class RenderSettings {
             FXAA = false;
         }
         if (Environment.GetEnvironmentVariable("ENGINE_NOSUN") is "1") Shadows = false;
+        if (Environment.GetEnvironmentVariable("ENGINE_POINTSHADOWS") is "1" or "true") PointShadows = true;
         if (Environment.GetEnvironmentVariable("ENGINE_NOPOINT") is "1") PointShadows = false;
         if (Environment.GetEnvironmentVariable("ENGINE_NOAO") is "1") SSAO = false;
         if (Environment.GetEnvironmentVariable("ENGINE_NOFXAA") is "1") FXAA = false;

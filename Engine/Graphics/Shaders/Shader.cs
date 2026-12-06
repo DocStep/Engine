@@ -176,6 +176,10 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uViewPos = "uViewPos";
     [JsonIgnore, Hide] public const string uModel = "uModel";
     [JsonIgnore, Hide] public const string uNormalMatrix = "uNormalMatrix";
+    /// <summary>Per-draw <see cref="ShadingMode"/> (0 smooth, 1 flat, 2 auto smooth).</summary>
+    [JsonIgnore, Hide] public const string uShadingMode = "uShadingMode";
+    /// <summary>Auto-smooth crease threshold in degrees.</summary>
+    [JsonIgnore, Hide] public const string uShadingAngle = "uShadingAngle";
     [JsonIgnore, Hide] public const string uCameraPos = "uCameraPos";
     [JsonIgnore, Hide] public const string uScene = "uSceneColor";
     [JsonIgnore, Hide] public const string uDepth = "uDepth";

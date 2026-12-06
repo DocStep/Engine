@@ -21,6 +21,43 @@ public static class WinLib {
     [DllImport("user32.dll")]
     static extern bool SetWindowPos (IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow (IntPtr hwnd, int command);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow ();
+
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow (IntPtr hwnd);
+
+    const int SW_SHOWNOACTIVATE = 4;
+    /// SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+    const uint SWP_SHOW_NOACTIVATE = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0040;
+
+
+    /// <summary>
+    /// Shows the window without giving it focus (the <c>-nofocus</c> launch flag). Silk's
+    /// <c>IsVisible</c> setter goes through <c>glfwShowWindow</c>, which calls
+    /// <c>ShowWindow(SW_SHOWNORMAL)</c> and activates the window — exactly what a
+    /// background run must not do. The focus that was active before is restored after
+    /// showing, so even the transient activation some window managers do is undone.
+    /// </summary>
+    public static bool ShowWithoutActivation (IWindow window) {
+        if (!OperatingSystem.IsWindows()) return false;
+        var win32 = window.Native?.Win32;
+        if (win32 is null) return false;
+
+        IntPtr hwnd = win32.Value.Hwnd;
+        IntPtr foreground = GetForegroundWindow();
+
+        /// SWP_SHOWWINDOW makes the window visible; NOACTIVATE keeps the focus where it is.
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, SWP_SHOW_NOACTIVATE);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if (foreground != IntPtr.Zero && foreground != hwnd)
+            SetForegroundWindow(foreground);
+        return true;
+    }
+
 
     public static void SetDarkTitleBar (IWindow window, bool dark = true) {
         if (!OperatingSystem.IsWindows()) return;
