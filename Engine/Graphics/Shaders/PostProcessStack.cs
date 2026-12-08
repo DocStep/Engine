@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 using static Engine.Graphics.Shader;
 using static Engine.AssetsEngine;
 
@@ -18,6 +18,14 @@ public class PostProcessStack : IDisposable {
 
     public bool Enabled = true;
     public List<PostProcessPass> Effects = new List<PostProcessPass>();
+
+    /// <summary>
+    /// Passes that always run after tonemap — independent of the post-processing master switch
+    /// and of the <see cref="Effects"/> list. Editor overlays that behave like UI (the selection
+    /// outline) live here so turning post-processing off never hides them, and they never show
+    /// up in the effects menu.
+    /// </summary>
+    [Hide] public List<PostProcessPass> Overlays = new List<PostProcessPass>();
 
     [Hide] int _width, _height;
     [Hide] uint _sceneNormal;
@@ -97,7 +105,7 @@ public class PostProcessStack : IDisposable {
             _aoResult = 0;
             return;
         }
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         scale = Math.Clamp(scale, 1, 4);
         EnsureAOTargets(scale);
@@ -120,25 +128,26 @@ public class PostProcessStack : IDisposable {
     public void ClearAO () => _aoResult = 0;
 
     /// <summary>
-    /// Builds the bloom result: threshold+downsample the HDR scene, then two separable blur
+    /// Builds the bloom result: threshold+downsample the HDR scene, then separable blur
     /// iterations (H/V ping-pong) so the halo spreads without a wider kernel.
     /// </summary>
-    public void RunBloom (PostProcessPass prefilter, PostProcessPass blurH, PostProcessPass blurV, int scale = 4) {
+    public void RunBloom (PostProcessPass prefilter, PostProcessPass blurH, PostProcessPass blurV, int scale = 4, int iterations = 2) {
         if (!Enabled) {
             _bloomResult = 0;
             return;
         }
 
         scale = Math.Clamp(scale, 2, 8);
+        iterations = Math.Clamp(iterations, 1, 4);
         EnsureBloomTargets(scale);
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFbo[0]);
         SetDrawBuffer(_bloomFbo[0]);
         PrepareFullscreenPass(_bloomWidth, _bloomHeight);
         prefilter.Apply(_sceneColor, _sceneDepth);
 
-        for (int iteration = 0; iteration < 2; iteration++) {
+        for (int iteration = 0; iteration < iterations; iteration++) {
             gl.BindFramebuffer(FramebufferTarget.Framebuffer, _bloomFbo[1]);
             SetDrawBuffer(_bloomFbo[1]);
             PrepareFullscreenPass(_bloomWidth, _bloomHeight);
@@ -242,6 +251,11 @@ public class PostProcessStack : IDisposable {
             for (int i = 0; i < Effects.Count; i++) {
                 if (Effects[i].Enabled && Effects[i].Ldr) _chain.Add(Effects[i]);
             }
+        }
+        /// Overlays are not post-processing effects — they draw over the tonemapped image
+        /// whether or not the effects chain is enabled.
+        for (int i = 0; i < Overlays.Count; i++) {
+            if (Overlays[i].Enabled) _chain.Add(Overlays[i]);
         }
     }
 
@@ -450,7 +464,7 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.DepthMask(true);
         Renderer.GL.DepthFunc(DepthFunction.Less);
         Renderer.GL.Disable(EnableCap.StencilTest);
-        Renderer.GL.Clear((uint)(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit));
+        Renderer.GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
         Renderer.GL.ClearBuffer(GLEnum.Color, 1, new float[] { 0f, 0f, 0f, 0f });
     }
 
@@ -488,7 +502,7 @@ public class PostProcessStack : IDisposable {
         ///SetDrawBuffer(targetFbo);
         Renderer.GL.ColorMask(false, false, false, true);
         //Renderer.GL.ClearColor(0f, 0f, 0f, 1f);
-        Renderer.GL.Clear((uint)ClearBufferMask.ColorBufferBit);
+        Renderer.GL.Clear(ClearBufferMask.ColorBufferBit);
         Renderer.GL.ColorMask(true, true, true, true);
         ///Renderer.GL.ClearColor(Constants.clearColor.X, Constants.clearColor.Y, Constants.clearColor.Z, 1f);
     }

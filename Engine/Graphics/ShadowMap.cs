@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
@@ -6,7 +6,7 @@ namespace Engine.Graphics;
 
 public class ShadowMap : IDisposable {
     public ShadowMap (int size = 2048) {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         Size = size;
 
         Depth = gl.GenTexture();
@@ -71,7 +71,7 @@ public class ShadowMap : IDisposable {
     /// framebuffer and viewport, so Begin/End do not need to query and restore GL state — a
     /// glGetInteger/glIsEnabled pair per frame is a full pipeline sync on some drivers.
     public void Begin () {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, Fbo);
         gl.Viewport(0, 0, (uint)Size, (uint)Size);
         gl.Disable(EnableCap.ScissorTest);
@@ -81,13 +81,13 @@ public class ShadowMap : IDisposable {
         gl.DepthMask(true);
         gl.ColorMask(false, false, false, false);
         gl.Enable(EnableCap.DepthClamp);
-        gl.Clear((uint)ClearBufferMask.DepthBufferBit);
+        gl.Clear(ClearBufferMask.DepthBufferBit);
         gl.Enable(EnableCap.PolygonOffsetFill);
         gl.PolygonOffset(2f, 4f);
     }
 
     public void End () {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.Disable(EnableCap.DepthClamp);
         gl.Disable(EnableCap.PolygonOffsetFill);
         gl.Enable(EnableCap.CullFace);
@@ -102,7 +102,7 @@ public class ShadowMap : IDisposable {
 
         Dispose();
         Size = size;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         Depth = gl.GenTexture();
         gl.BindTexture(TextureTarget.Texture2D, Depth);

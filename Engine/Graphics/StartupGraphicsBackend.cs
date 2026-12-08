@@ -9,21 +9,31 @@ public enum GraphicsApi {
 
 
 /// <summary>
-/// Resolves which graphics API this launch should use. The renderer currently ships only the
-/// OpenGL path; Vulkan is selectable and persisted (Graphics tab -> "Graphics API", or
-/// <c>-vulkan</c> to force it for one launch) so the switch exists ahead of the backend.
-/// When Vulkan is selected the startup logs the shortfall and runs OpenGL instead of failing
-/// to create a window the rest of the engine could not draw into.
+/// Resolves which graphics API this launch should use: command line (<c>-vulkan</c>/<c>-opengl</c>),
+/// then <c>ENGINE_BACKEND</c>, then the persisted Graphics-tab choice, then a default. Both
+/// backends are implemented; the renderer creates the corresponding device. A request the
+/// device cannot satisfy is logged and fails the launch instead of silently drawing with the
+/// other API.
+///
+/// The one exception is the editor: its ImGui UI is built on OpenGL, so an editor launch
+/// always falls back to OpenGL (with a warning) even if Vulkan was requested. Packaged
+/// builds have no editor and default to Vulkan when nothing was requested explicitly.
 /// </summary>
 public static class StartupGraphicsBackend {
 
     /// <summary>Set from the command line (-vulkan / -opengl) before the window is created.</summary>
     public static GraphicsApi? CommandLineOverride;
 
-    /// <summary>What this launch uses after the fallback.</summary>
+    /// <summary>This launch opens the editor, whose ImGui UI only runs on OpenGL.</summary>
+    public static bool EditorLaunch { get; set; }
+
+    /// <summary>This launch is a packaged build (no editor, libraries from "libs").</summary>
+    public static bool Packaged { get; set; }
+
+    /// <summary>What this launch uses.</summary>
     public static GraphicsApi Active { get; private set; } = GraphicsApi.OpenGL;
 
-    /// <summary>What was asked for, before the OpenGL-only fallback.</summary>
+    /// <summary>What was asked for (after overrides, before device creation).</summary>
     public static GraphicsApi Requested { get; private set; } = GraphicsApi.OpenGL;
 
     public static GraphicsApi Resolve () {
@@ -39,11 +49,21 @@ public static class StartupGraphicsBackend {
             };
         }
         requested ??= ReadPersisted();
-        requested ??= GraphicsApi.OpenGL;
+        requested ??= Packaged ? GraphicsApi.Vulkan : GraphicsApi.OpenGL;
+
+        /// The editor UI is ImGui over OpenGL. A Vulkan editor would start with no panels at
+        /// all, which reads as a hang; fall back to OpenGL with a clear log line instead.
+        /// (Full-Vulkan editing would need ImGui's Vulkan backend and a shared device.)
+        if (EditorLaunch && requested == GraphicsApi.Vulkan) {
+            Log.log("The editor UI runs on OpenGL; starting OpenGL instead of Vulkan. Packaged builds default to Vulkan.", LogType.warning);
+            requested = GraphicsApi.OpenGL;
+        }
 
         Requested = requested.Value;
-        /// Only the OpenGL renderer exists, so that is what every launch actually uses.
-        Active = GraphicsApi.OpenGL;
+        /// Both backends exist now; a Vulkan request creates a Vulkan device. If the device
+        /// cannot be created the renderer logs why and the launch fails rather than silently
+        /// drawing with a different API.
+        Active = requested.Value;
         return requested.Value;
     }
 

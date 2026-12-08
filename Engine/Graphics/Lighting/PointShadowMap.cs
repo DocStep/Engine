@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
@@ -18,7 +18,7 @@ public unsafe class PointShadowMap : IDisposable {
 
 
     public PointShadowMap () {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         Depth = gl.GenTexture();
         gl.BindTexture(TextureTarget.TextureCubeMapArray, Depth);
@@ -52,7 +52,7 @@ public unsafe class PointShadowMap : IDisposable {
     }
 
     public void Begin () {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, Fbo);
         gl.Viewport(0, 0, (uint)Size, (uint)Size);
         gl.Disable(EnableCap.ScissorTest);
@@ -67,7 +67,7 @@ public unsafe class PointShadowMap : IDisposable {
 
     public void BeginFace (int slot, int face) {
         Renderer.GL.FramebufferTextureLayer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthAttachment, Depth, 0, slot*6 + face);
-        Renderer.GL.Clear((uint)ClearBufferMask.DepthBufferBit);
+        Renderer.GL.Clear(ClearBufferMask.DepthBufferBit);
     }
 
     public void End () {

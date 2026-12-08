@@ -121,7 +121,8 @@ public partial class TextRenderer {
         _material.shader.SetFloat("uAlphaCutoff", 0f);
         GL.ActiveTexture(TextureUnit.Texture0);
         GL.BindTexture(TextureTarget.Texture2D, _solidTexture);
-        GL.TexSubImage2D(TextureTarget.Texture2D, 0, 0, 0, 1, 1, PixelFormat.Rgba, PixelType.UnsignedByte, new byte[] { 255, 255, 255, (byte)(color.W * 255f) });
+        byte[] pixel = { 255, 255, 255, (byte)(color.W * 255f) };
+        unsafe { fixed (byte* p = pixel) GL.TexSubImage2D(TextureTarget.Texture2D, 0, 0, 0, 1, 1, PixelFormat.Rgba, PixelType.UnsignedByte, p); }
         GL.BindVertexArray(_vao);
         GL.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
         _vertices.Clear();

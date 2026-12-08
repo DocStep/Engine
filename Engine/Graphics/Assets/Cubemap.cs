@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
 
@@ -23,7 +23,7 @@ public static class Cubemap {
     /// Allocates an empty cubemap with `mipLevels` levels reserved (call
     /// with mipLevels=1 for the base equirect conversion and irradiance map,
     /// since neither needs roughness-driven mip sampling).
-    public static uint CreateCubemap (GL gl, uint faceSize, int mipLevels, bool floatFormat = true) {
+    public static uint CreateCubemap (Gfx gl, uint faceSize, int mipLevels, bool floatFormat = true) {
         uint handle = gl.GenTexture();
         gl.BindTexture(TextureTarget.TextureCubeMap, handle);
 
@@ -61,7 +61,7 @@ public static class Cubemap {
     /// set uView/uProjection, and issue the cube draw call — capture only
     /// owns the framebuffer/viewport/attachment setup.
     public static unsafe void RenderFaces (
-        GL gl,
+        Gfx gl,
         uint target,
         uint faceSize,
         int mipLevel,

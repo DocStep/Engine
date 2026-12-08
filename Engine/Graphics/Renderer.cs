@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 using Engine.Graphics.UI;
 using static Engine.Graphics.Shader;
 using static Engine.AssetsEngine;
@@ -23,8 +23,11 @@ public class Renderer {
         Engine.Instance.de_Closing += Dispose;
         Windows.Window.FramebufferResize += OnFrameBufferResize;
 
-        gl = Windows.Window.CreateOpenGL();
-        GLDebug.Init();
+        Gfx.Current = StartupGraphicsBackend.Active == GraphicsApi.Vulkan
+            ? new GfxVulkan(Windows.Window)
+            : new GfxGL(Windows.Window);
+        gl = Gfx.Current;
+        if (gl is GfxGL) GLDebug.Init();
         gl.FrontFace(FrontFaceDirection.CW);
         gl.ClearColor(Constants.clearColor.X, Constants.clearColor.Y, Constants.clearColor.Z, 1f);
 
@@ -98,8 +101,8 @@ public class Renderer {
     public Action? de_PostRender = null;
 
 
-    protected readonly GL gl = null!; /// set in ctor — don't give this a field initializer, it creates a second throwaway GL context
-    public static GL GL => Instance.gl;
+    protected readonly Gfx gl = null!; /// set in ctor — don't give this a field initializer, it creates a second throwaway GL context
+    public static Gfx GL => Instance.gl;
 
     public Action? de_Dispose = null;
 
@@ -187,6 +190,7 @@ public class Renderer {
 
 
     public virtual void Render () {
+        gl.BeginFrame();
         FrameProfiler.Frame();
 
         /// Render
@@ -195,6 +199,7 @@ public class Renderer {
         if (Camera is null) {
             Log.log($"No {nameof(Graphics.Camera)} found");
             ClearRenderData();
+            gl.EndFrame();
             return;
         }
         ComponentsManager.Instance.UpdateRenderComponents();
@@ -243,6 +248,7 @@ public class Renderer {
         Stats.Frame++;
 
         ClearRenderData();
+        gl.EndFrame();
 
         //Log.log("Renderer", Stats.Frame, Windows.Window.Size, Stats.SceneSize);
         //Thread.Sleep(500);
@@ -299,7 +305,7 @@ public class Renderer {
         DrawSelectionMask(stack);
 
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
-        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
+        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass, Settings.BloomResolution, Settings.BloomBlurPasses);
         else stack.ClearBloom();
         stack.Run();
         FrameProfiler.End(FrameProfiler.Stage.Post, stage);
@@ -345,7 +351,7 @@ public class Renderer {
         DrawSelectionMask(stack);
 
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Post);
-        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass);
+        if (Settings.Bloom) stack.RunBloom(BloomPrefilterPass, BloomBlurHPass, BloomBlurVPass, Settings.BloomResolution, Settings.BloomBlurPasses);
         else stack.ClearBloom();
         stack.Run();
         FrameProfiler.End(FrameProfiler.Stage.Post, stage);
@@ -564,7 +570,6 @@ public class Renderer {
         Shader shader = BindMaterial(info.material);
         shader.SetMatrix4x4(uModel, info.model);
         shader.SetInt(uShadingMode, info.shading);
-        shader.SetFloat(uShadingAngle, info.shadingAngle);
 
         info.mesh.Draw(info.indexOffset, info.indexCount, info.primitiveType);
     }
@@ -585,7 +590,6 @@ public class Renderer {
 
         Shader shader = BindMaterial(first.material);
         shader.SetInt(uShadingMode, first.shading);
-        shader.SetFloat(uShadingAngle, first.shadingAngle);
 
         first.mesh.DrawInstanced(new ReadOnlySpan<Matrix4x4>(instanceModelScratch, 0, runLength),
             first.indexOffset, first.indexCount, first.primitiveType);

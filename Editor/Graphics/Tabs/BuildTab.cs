@@ -50,19 +50,50 @@ public class BuildTab : IEditorTab {
 
 
     public void Draw () {
-        ImGui.Begin(Name, EditorTabs.TabWindowFlags);
+        /// A docked tab that is not the selected one in its node is hidden and Begin returns
+        /// false; skipping the body then keeps its widgets from being submitted into another
+        /// window (the old reason the project field appeared outside the tab).
+        if (!ImGui.Begin(Name, EditorTabs.TabWindowFlags)) {
+            ImGui.End();
+            return;
+        }
+
         EditorUI.DrawTabContext(this);
 
+        /// Labels on the left, fields filling the rest of the row. InputText paints its label
+        /// to the right of the field and a default-width field is most of the window, so the
+        /// long "Game project (.csproj)" label was pushed past the tab edge; a two-column
+        /// table keeps every label and field inside the window at any pane width.
         ImGui.BeginDisabled(_isPublishing);
-        ImGui.InputText("Game project (.csproj)", ref _projectPath, 1024);
-        ImGui.InputText("Output directory", ref _outputPath, 1024);
-        ImGui.InputText("Runtime identifier", ref _runtimeIdentifier, 128);
-        ImGui.InputText("Start scene", ref _startScene, 512);
-        ImGui.Checkbox("Framework-dependent (.NET runtime required)", ref _frameworkDependent);
-        int buildTypeIndex = (int)_buildType;
-        string[] buildTypeNames = { "None", "Grouped", "Single file" };
-        if (ImGui.Combo("Build type", ref buildTypeIndex, buildTypeNames, buildTypeNames.Length))
-            _buildType = (BuildType)buildTypeIndex;
+        if (ImGui.BeginTable("##BuildSettings", 2,
+                ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.SizingStretchProp)) {
+            ImGui.TableSetupColumn("##label", ImGuiTableColumnFlags.WidthFixed);
+            ImGui.TableSetupColumn("##value", ImGuiTableColumnFlags.WidthStretch);
+
+            DrawSettingRow("Game project (.csproj)");
+            ImGui.InputText("##ProjectPath", ref _projectPath, 1024);
+
+            DrawSettingRow("Output directory");
+            ImGui.InputText("##OutputPath", ref _outputPath, 1024);
+
+            DrawSettingRow("Runtime identifier");
+            ImGui.InputText("##RuntimeIdentifier", ref _runtimeIdentifier, 128);
+
+            DrawSettingRow("Start scene");
+            ImGui.InputText("##StartScene", ref _startScene, 512);
+
+            DrawSettingRow("Framework-dependent");
+            ImGui.Checkbox("Requires the .NET runtime on the target machine", ref _frameworkDependent);
+
+            DrawSettingRow("Build type");
+            int buildTypeIndex = (int)_buildType;
+            string[] buildTypeNames = { "None", "Grouped", "Single file" };
+            if (ImGui.Combo("##BuildType", ref buildTypeIndex, buildTypeNames, buildTypeNames.Length))
+                _buildType = (BuildType)buildTypeIndex;
+
+            ImGui.EndTable();
+        }
+
         if (ImGui.Button("Publish Game"))
             StartPublish();
         ImGui.EndDisabled();
@@ -100,6 +131,18 @@ public class BuildTab : IEditorTab {
         }
 
         ImGui.End();
+    }
+
+
+    /// <summary>Starts a table row: setting name on the left, an empty value cell next.</summary>
+    private static void DrawSettingRow (string label) {
+        ImGui.TableNextRow();
+        ImGui.TableSetColumnIndex(0);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(label);
+        ImGui.TableSetColumnIndex(1);
+        /// Fill the value column so the field never spills out of the tab.
+        ImGui.SetNextItemWidth(-1f);
     }
 
 

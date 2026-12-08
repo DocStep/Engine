@@ -92,6 +92,10 @@ public class Engine : IDisposable {
         Graphics.StartupGraphicsBackend.CommandLineOverride = launchOptions.Vulkan ? Graphics.GraphicsApi.Vulkan
             : launchOptions.OpenGL ? Graphics.GraphicsApi.OpenGL
             : null;
+        /// The backend policy needs both: the editor UI is OpenGL-only, and a packaged build
+        /// defaults to Vulkan (see StartupGraphicsBackend.Resolve, called on window creation).
+        Graphics.StartupGraphicsBackend.EditorLaunch = isEditorLaunch;
+        Graphics.StartupGraphicsBackend.Packaged = entryPoint?.Packaged == true;
         Graphics.Constants.drawMaterialsGrid = launchOptions.EngineMaterialGrid;
 
         CrashHandler.Init();

@@ -20,18 +20,13 @@ public class MeshComponent : Component, IUpdateAtFreeze {
     public Material[]? Materials;
 
     /// <summary>
-    /// Per-object normal shading. Flat shading is computed from the triangle's own plane in
-    /// the shader, so it works on the shared mesh without duplicating vertices; Auto keeps
-    /// faces smooth until the crease angle passes <see cref="SmoothAngle"/>.
+    /// Per-object normal shading. <see cref="ShadingMode.Model"/> (default) renders the normals
+    /// authored in the file — Blender's sharp edges and smooth regions come through untouched.
+    /// Smooth averages every face into a fully smooth surface; Flat derives per-face normals in
+    /// the shader from the triangle plane.
     /// </summary>
     [InspectorName("Shading")]
-    public ShadingMode Shading = ShadingMode.Smooth;
-
-    /// <summary>Crease threshold in degrees used by <see cref="ShadingMode.Auto"/>.</summary>
-    [InspectorName("Smooth angle")]
-    [global::Engine.Range(0f, 180f)]
-    [ChangeStep(1f)]
-    public float SmoothAngle = 60f;
+    public ShadingMode Shading = ShadingMode.Model;
 
 
     public void Update () {
@@ -41,14 +36,16 @@ public class MeshComponent : Component, IUpdateAtFreeze {
         Silk.NET.OpenGL.PrimitiveType primitiveType = Mesh.Data is not null ? Mesh.Data.PrimitiveType : default;
         byte shading = (byte)Shading;
 
+        Mesh shadedMesh = LOD.GetLOD(Mesh, Vector3.DistanceSquared(gameObject.Transform.Position, Renderer.Instance.Camera.CameraPos));
+        if (Shading == ShadingMode.Smooth) shadedMesh = shadedMesh.SmoothVariant;
+
         if (Mesh.SubMeshes.Length <= 1) {
             RenderData renderData = new RenderData() {
                 model = model,
-                mesh = LOD.GetLOD(Mesh, Vector3.DistanceSquared(gameObject.Transform.Position, Renderer.Instance.Camera.CameraPos)),
+                mesh = shadedMesh,
                 material = Material,
                 primitiveType = primitiveType,
                 shading = shading,
-                shadingAngle = SmoothAngle,
             };
             Renderer.Instance.AddRenderData(renderData);
             return;
@@ -74,13 +71,12 @@ public class MeshComponent : Component, IUpdateAtFreeze {
 
             RenderData renderData = new RenderData() {
                 model = model,
-                mesh = LOD.GetLOD(Mesh, Vector3.DistanceSquared(gameObject.Transform.Position, Renderer.Instance.Camera.CameraPos)),
+                mesh = shadedMesh,
                 material = mat,
                 primitiveType = primitiveType,
                 indexOffset = sub.IndexOffset,
                 indexCount = sub.IndexCount,
                 shading = shading,
-                shadingAngle = SmoothAngle,
             };
             Renderer.Instance.AddRenderData(renderData);
         }

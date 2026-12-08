@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
 
@@ -9,7 +9,7 @@ public sealed class RenderState {
     private Material? _material = null;
     private Shader? _shader = null;
 
-    private static GL GL => Renderer.GL;
+    private static Gfx GL => Renderer.GL;
 
 
     /// Applies material GL state and shader only if they changed, returns the shader.

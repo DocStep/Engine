@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
 
@@ -23,7 +23,7 @@ public static class GLDebug {
         GL.BindVertexArray(0);
     }
 
-    private static GL GL = null!;
+    private static Gfx GL = null!;
     private static uint _lineVAO;
     private static uint _lineVBO;
 

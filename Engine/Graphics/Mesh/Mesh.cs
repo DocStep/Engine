@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using Newtonsoft.Json;
 using Silk.NET.OpenGL;
 
@@ -33,7 +33,7 @@ public class Mesh : IAsset<Mesh>, IOnLoaded {
     [JsonIgnore, Hide] public Material[]? DefaultMaterials;
 
 
-    [JsonIgnore, Hide] private readonly GL GL = null!;
+    [JsonIgnore, Hide] private readonly Gfx GL = null!;
     [JsonIgnore, Hide] private uint _vao;
     [JsonIgnore, Hide] private uint _vbo;
     [JsonIgnore, Hide] private uint _ebo;
@@ -44,6 +44,24 @@ public class Mesh : IAsset<Mesh>, IOnLoaded {
 
     [JsonIgnore, Hide] private static int _nextId = 0;
     [JsonIgnore, Hide] public readonly int Id_Renderer = System.Threading.Interlocked.Increment(ref _nextId);
+
+    [JsonIgnore, Hide] private Mesh? _smoothVariant;
+
+    /// <summary>
+    /// Lazily built copy of this mesh with fully smoothed normals (every face around a shared
+    /// position averaged, authored splits ignored), used for <see cref="ShadingMode.Smooth"/>.
+    /// Built on first request and cached; the original mesh is untouched.
+    /// </summary>
+    [JsonIgnore, Hide] public Mesh SmoothVariant {
+        get {
+            if (_smoothVariant is null && Data is not null) {
+                MeshData smooth = new MeshData(Data);
+                smooth.SmoothNormals(180f); /// no crease limit — average every face per position
+                _smoothVariant = new Mesh(smooth) { Name = Name + " (smooth)" };
+            }
+            return _smoothVariant ?? this;
+        }
+    }
 
     public struct SubMesh {
         public string MaterialName;
@@ -283,6 +301,8 @@ public class Mesh : IAsset<Mesh>, IOnLoaded {
         GL.DeleteBuffer(_ebo);
         if (0 <= _instanceCapacity) GL.DeleteBuffer(_instanceVbo);
         GL.DeleteVertexArray(_vao);
+        _smoothVariant?.Dispose();
+        _smoothVariant = null;
     }
 
 }

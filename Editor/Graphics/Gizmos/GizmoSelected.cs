@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 using Engine.Input;
 using Engine.Graphics;
 using static Engine.Graphics.Shader;
@@ -13,7 +13,7 @@ public class GizmoSelected : IDisposable {
         RectDebugOutline = new UI.RectGizmo();
     }
 
-    GL GL = null!;
+    Gfx GL = null!;
     Shader shader = null!;
 
     public GameObject? go_selected = null;

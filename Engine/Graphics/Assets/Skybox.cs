@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
 
@@ -64,7 +64,7 @@ public class Skybox : IDisposable {
     /// Call again whenever HdrTexture.Exposure changes.
     public void BakeSky () {
         if (HdrTexture?.Path is null || !File.Exists(HdrTexture.Path)) return;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         float[] data;
         int w, h;
@@ -108,7 +108,7 @@ public class Skybox : IDisposable {
         material = m == SkyMode.Hdr ? AssetsEngine._mat_SkyboxHdr : AssetsEngine._mat_Skybox;
         if (material is null) return;
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.Enable(EnableCap.CullFace);
         gl.CullFace(TriangleFace.Front);
         gl.DepthMask(false);
@@ -143,7 +143,7 @@ public class Skybox : IDisposable {
 
 
     public void PrefilterSkybox (uint sourceHandle, int srcW, int srcH, out uint prefilteredHandle, out int maxLod) {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         int baseW = srcW, baseH = srcH;
         /// Full mip chain (was capped at 6, which left the roughest reflections under-blurred
@@ -209,7 +209,7 @@ public class Skybox : IDisposable {
 
 
     public static unsafe Vector3[] ReadPixels (uint handle, int level, out int w, out int h) {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.BindTexture(TextureTarget.Texture2D, handle);
         gl.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureWidth, out w);
         gl.GetTexLevelParameter(TextureTarget.Texture2D, level, GetTextureParameter.TextureHeight, out h);

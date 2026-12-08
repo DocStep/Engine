@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Silk.NET.OpenGL;
 using Newtonsoft.Json;
@@ -123,7 +123,7 @@ public class Shader : IAsset<Shader> {
     /// </summary>
     [JsonIgnore, Hide] internal int SceneUniformVersion = int.MinValue;
 
-    [JsonIgnore, Hide] private readonly GL GL;
+    [JsonIgnore, Hide] private readonly Gfx GL;
     [JsonIgnore, Hide] public uint _program { get; private set; }
     [JsonIgnore, Hide] private readonly Dictionary<string, int> _textureUnits = new();
     [JsonIgnore, Hide] private int nextTextureUnit = 1; /// 0 is permanently reserved for uSkybox
@@ -176,10 +176,8 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uViewPos = "uViewPos";
     [JsonIgnore, Hide] public const string uModel = "uModel";
     [JsonIgnore, Hide] public const string uNormalMatrix = "uNormalMatrix";
-    /// <summary>Per-draw <see cref="ShadingMode"/> (0 smooth, 1 flat, 2 auto smooth).</summary>
+    /// <summary>Per-draw <see cref="ShadingMode"/> (0 model normals, 1 smoothed, 2 flat).</summary>
     [JsonIgnore, Hide] public const string uShadingMode = "uShadingMode";
-    /// <summary>Auto-smooth crease threshold in degrees.</summary>
-    [JsonIgnore, Hide] public const string uShadingAngle = "uShadingAngle";
     [JsonIgnore, Hide] public const string uCameraPos = "uCameraPos";
     [JsonIgnore, Hide] public const string uScene = "uSceneColor";
     [JsonIgnore, Hide] public const string uDepth = "uDepth";

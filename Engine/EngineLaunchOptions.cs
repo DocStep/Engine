@@ -47,7 +47,7 @@ public sealed class EngineLaunchOptions {
                 vulkan = true;
             } else if (argument == "-opengl") {
                 openGL = true;
-            } else if (argument == "-engine_material_grid") {
+            } else if (argument == "-materials_grid") {
                 engineMaterialGrid = true;
             } else if (argument == "-scene") {
                 if (i + 1 >= arguments.Length || arguments[i + 1].StartsWith('-'))

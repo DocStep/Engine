@@ -60,7 +60,7 @@ public static class FrameProfiler {
     /// <summary>Begins a stage's timing; returns the CPU timestamp. No-op (returns 0) when disabled.</summary>
     public static long Begin (Stage stage) {
         if (!Enabled) return 0;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         int s = (int)stage;
         /// A query may still be in flight from an earlier frame (slow GPU readback); skip that stage's GPU timing.
         if (!_inFlight[_slot, s]) {
@@ -73,7 +73,7 @@ public static class FrameProfiler {
 
     public static void End (Stage stage, long cpuStart) {
         if (!Enabled) return;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         int s = (int)stage;
         double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - cpuStart) * 1000d / System.Diagnostics.Stopwatch.Frequency;
         _cpuMs[_slot, s] = ms;
@@ -87,7 +87,7 @@ public static class FrameProfiler {
         if (!Enabled) return;
         if (!_ready) Init();
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         for (int slot = 0; slot < RingSize; slot++) {
             for (int s = 0; s < Stages; s++) {
                 if (!_inFlight[slot, s]) continue;
@@ -125,7 +125,7 @@ public static class FrameProfiler {
 
     private static void Init () {
         _ready = true;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         for (int slot = 0; slot < RingSize; slot++) {
             for (int s = 0; s < Stages; s++) {
                 _queries[slot, s] = gl.GenQuery();
@@ -137,7 +137,7 @@ public static class FrameProfiler {
     public static void Dispose () {
         if (!_ready) return;
         _ready = false;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         for (int slot = 0; slot < RingSize; slot++)
             for (int s = 0; s < Stages; s++)
                 gl.DeleteQuery(_queries[slot, s]);

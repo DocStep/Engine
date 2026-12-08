@@ -3,12 +3,19 @@
 
 /// <summary>How a mesh's surface normals are interpolated.</summary>
 public enum ShadingMode {
-    /// <summary>Interpolate the mesh's (possibly baked-smoothed) vertex normals.</summary>
-    Smooth,
+    /// <summary>
+    /// Render the normals authored in the model file. Blender exports keep their per-face
+    /// split normals, so sharp edges stay sharp and smooth regions stay smooth — exactly the
+    /// result the artist saw when shading the model. This is the default.
+    /// </summary>
+    Model = 0,
+    /// <summary>
+    /// Ignore the authored splits and average every face sharing a position, giving a fully
+    /// smooth surface (the "Shade Smooth" look without sharp edges).
+    /// </summary>
+    Smooth = 1,
     /// <summary>Per-face geometric normals — every triangle reads as a flat plane.</summary>
-    Flat,
-    /// <summary>Smooth within <see cref="MeshComponent.SmoothAngle"/> degrees, flat across sharper creases.</summary>
-    Auto,
+    Flat = 2,
 }
 
 
@@ -18,8 +25,6 @@ public struct RenderData () {
 
     /// <summary>Normal shading, as <see cref="ShadingMode"/>. Kept on the draw (not the shared material) so one mesh instance can be flat while the others stay smooth.</summary>
     public byte shading;
-    /// <summary>Auto-smooth crease threshold in degrees; ignored by the other modes.</summary>
-    public float shadingAngle = 60f;
 
     public Mesh mesh = null!;
     public Material material = null!;

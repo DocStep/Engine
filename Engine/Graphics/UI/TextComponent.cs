@@ -8,11 +8,15 @@ public enum TextAlignV { Top, Center, Bottom }
 
 public class TextComponent : UIRenderingElement {
 
-    public string Text { get; set; } = "";
-    public int FontSize { get; set; } = 24;
-    public Vector4 Color { get; set; } = new Vector4(0f, 0f, 0f, 1f);
-    public TextAlignH AlignH { get; set; } = TextAlignH.Left;
-    public TextAlignV AlignV { get; set; } = TextAlignV.Top;
+    /// Authorable text. These are properties, and the scene serializer only writes fields
+    /// plus properties marked [JsonProperty] — without it, text typed in the inspector
+    /// showed up in the editor but was dropped on save, so a build loaded an empty string
+    /// and nothing was ever drawn.
+    [JsonProperty] public string Text { get; set; } = "";
+    [JsonProperty] public int FontSize { get; set; } = 24;
+    [JsonProperty] public Vector4 Color { get; set; } = new Vector4(0f, 0f, 0f, 1f);
+    [JsonProperty] public TextAlignH AlignH { get; set; } = TextAlignH.Left;
+    [JsonProperty] public TextAlignV AlignV { get; set; } = TextAlignV.Top;
     private MaterialUI _material = null!;
 
     [Hide][JsonIgnore] public bool AutoSize { get; set; } = false;

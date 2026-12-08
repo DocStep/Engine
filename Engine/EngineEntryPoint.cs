@@ -12,4 +12,7 @@ public sealed class EngineEntryPoint {
     public Action? OnEditorLoad = null;
     public bool Editor = false;
 
+    /// <summary>Shipped build: no editor, and Vulkan is the default graphics API.</summary>
+    public bool Packaged = false;
+
 }

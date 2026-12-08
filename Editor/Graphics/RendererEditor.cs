@@ -60,9 +60,15 @@ public class RendererEditor : Renderer {
                 Renderer.GL.BindTexture(TextureTarget.Texture2D, PostProcess.SelectionMaskTexture);
                 Vector2 size = PostProcess.PassSize;
                 shader.SetVector2("uInvResolution", 1f/size.X, 1f/size.Y);
+                /// Gizmo color lives in the Editor tab palette; read it every frame so a
+                /// picker edit shows on the very next image.
+                Vector4 color = EditorUIStyle.GizmoColor;
+                shader.SetVector3(uColor, new Vector3(color.X, color.Y, color.Z));
             },
         };
-        PostProcess.Effects.Add(_selectionOutlinePass);
+        /// The outline is an overlay, not a post-processing effect: it runs after tonemap
+        /// regardless of the PP master switch and never appears in the effects menu.
+        PostProcess.Overlays.Add(_selectionOutlinePass);
     }
 
     Shader _sh_SelectionMask = null!;
@@ -110,7 +116,7 @@ public class RendererEditor : Renderer {
         if (!ReferenceEquals(stack, PostProcess)) return;
 
         List<GameObject> selection = Gizmos._gizmo_Selected.selection;
-        bool any = Constants.drawGizmos && Gizmos.drawSelected && HasSelectedMesh(selection);
+        bool any = Gizmos.drawSelectionOutline && Constants.drawGizmos && Gizmos.drawSelected && HasSelectedMesh(selection);
         _selectionOutlinePass.Enabled = any;
         if (!any) return;
 

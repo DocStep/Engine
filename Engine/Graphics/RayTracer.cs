@@ -1,4 +1,4 @@
-﻿using System.Numerics;
+using System.Numerics;
 using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
@@ -1007,7 +1007,7 @@ void main () {
         _shader = new Shader(VertexSource, TraceSource, "RayTrace", false, true);
         _resolveShader = new Shader(VertexSource, ResolveSource, "RayTraceResolve", false, true);
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         _proxyTexture = gl.GenTexture();
         gl.BindTexture(TextureTarget.Texture2D, _proxyTexture);
         unsafe {
@@ -1041,7 +1041,7 @@ void main () {
         /// their real rendering instead of a black box.
         int objectCount = CollectProxies(items, itemLimit, settings.RTRasterFallback);
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         gl.Disable(EnableCap.DepthTest);
         gl.Disable(EnableCap.CullFace);
         gl.Disable(EnableCap.Blend);
@@ -1147,7 +1147,7 @@ void main () {
         gl.BindFramebuffer(FramebufferTarget.Framebuffer, stack.SceneFbo);
         gl.DrawBuffer(GLEnum.ColorAttachment0);
         gl.Viewport(0, 0, (uint)width, (uint)height);
-        gl.Clear((uint)ClearBufferMask.DepthBufferBit);
+        gl.Clear(ClearBufferMask.DepthBufferBit);
 
         _resolveShader.Use();
         gl.ActiveTexture(TextureUnit.Texture0);
@@ -1184,7 +1184,7 @@ void main () {
         _width = w;
         _height = h;
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         _color = gl.GenTexture();
         gl.BindTexture(TextureTarget.Texture2D, _color);
         unsafe {
@@ -1524,7 +1524,7 @@ void main () {
             buffer[start + 7] = leaf ? node.RightOrCount : nodeBase + node.RightOrCount*2;
         }
 
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         MeshProxy proxy = new() {
             Texture = gl.GenTexture(),
             TriangleCount = triangleCount,

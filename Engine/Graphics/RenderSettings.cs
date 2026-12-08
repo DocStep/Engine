@@ -54,6 +54,24 @@ public class RenderSettings {
     [ChangeStep(0.1f)]
     public float BloomIntensity = 0.7f;
 
+    /// <summary>Bloom buffer downscale: 2 = half resolution (sharp), 8 = eighth (cheap, soft).</summary>
+    [InspectorName("Bloom resolution")]
+    [Range(2, 8)]
+    [ChangeStep(1)]
+    public int BloomResolution = 4;
+
+    /// <summary>Taps per side in the separable Gaussian blur. More taps = wider, smoother halo.</summary>
+    [InspectorName("Bloom samples")]
+    [Range(1, 8)]
+    [ChangeStep(1)]
+    public int BloomSamples = 4;
+
+    /// <summary>How many H/V blur passes run; each pass doubles the halo spread.</summary>
+    [InspectorName("Bloom blur passes")]
+    [Range(1, 4)]
+    [ChangeStep(1)]
+    public int BloomBlurPasses = 2;
+
     /// <summary>
     /// Scene renderer. Ray traced mode approximates meshes by their primitive shape
     /// (sphere/box/cylinder/torus/plane), so it is demo quality, not a BVH over the real
@@ -63,9 +81,10 @@ public class RenderSettings {
     public RenderMode Mode = RenderMode.Raster;
 
     /// <summary>
-    /// Graphics API to start with; applies on the next launch. The renderer currently ships
-    /// only the OpenGL path, so Vulkan is remembered and reported at startup but falls back
-    /// to OpenGL until that backend is implemented. <c>-vulkan</c> forces it for one launch.
+    /// Graphics API to start with; applies on the next launch (the device is chosen before the
+    /// settings file is loaded). Overridable per launch with <c>-vulkan</c> / <c>-opengl</c> or
+    /// <c>ENGINE_BACKEND</c>. The editor's ImGui UI is OpenGL-only, so an editor launch always
+    /// falls back to OpenGL; packaged builds default to Vulkan.
     /// </summary>
     [InspectorName("Graphics API (next launch)")]
     public GraphicsApi Backend = GraphicsApi.OpenGL;
@@ -116,6 +135,9 @@ public class RenderSettings {
         if (Environment.GetEnvironmentVariable("ENGINE_NOBLOOM") is "1") Bloom = false;
         if (float.TryParse(Environment.GetEnvironmentVariable("ENGINE_BLOOM_INTENSITY"), out float bloomIntensity))
             BloomIntensity = Math.Clamp(bloomIntensity, 0f, 3f);
+        if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_BLOOM_RES"), out int bloomRes)) BloomResolution = Math.Clamp(bloomRes, 2, 8);
+        if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_BLOOM_SAMPLES"), out int bloomSamples)) BloomSamples = Math.Clamp(bloomSamples, 1, 8);
+        if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_BLOOM_PASSES"), out int bloomPasses)) BloomBlurPasses = Math.Clamp(bloomPasses, 1, 4);
         if (Environment.GetEnvironmentVariable("ENGINE_RT") is "1") Mode = RenderMode.RayTraced;
         switch (Environment.GetEnvironmentVariable("ENGINE_RM")?.ToLowerInvariant()) {
             case "raster": Mode = RenderMode.Raster; break;

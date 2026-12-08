@@ -30,11 +30,14 @@ public static class Windows {
 
     public static Silk.NET.Windowing.IWindow WindowCreate () {
         Graphics.GraphicsApi requested = Graphics.StartupGraphicsBackend.Resolve();
-        if (requested == Graphics.GraphicsApi.Vulkan) {
-            /// The renderer (shaders, render queue, post-process, ImGui backend) is OpenGL
-            /// only; selecting Vulkan starts OpenGL instead of failing at GL initialization.
-            Log.log("Vulkan graphics API requested, but this engine build only implements the OpenGL renderer. Starting OpenGL.", LogType.warning);
-        }
+        /// Vulkan keeps the GLFW window on its Vulkan surface path: the engine device
+        /// creates its own instance and presents through the window VkSurface instead of a
+        /// GL context. (GraphicsAPI.None leaves GlfwWindow.VkSurface null.)
+        options = options with {
+            API = requested == Graphics.GraphicsApi.Vulkan
+                ? Silk.NET.Windowing.GraphicsAPI.DefaultVulkan
+                : options.API,
+        };
 
         /// The window starts hidden and is shown once the first frame is already in the back
         /// buffer (see UpdateAlways): showing it on Load left the user staring at an empty

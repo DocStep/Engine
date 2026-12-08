@@ -19,7 +19,11 @@ namespace Editor.Graphics;
 public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     protected override void Init () {
-        ImGUI = new ImGuiController(Renderer.GL, Windows.Window, Windows.Input);
+        if (Renderer.GL.RawGL is null) {
+            Log.log("[Vulkan] the editor UI (ImGui) is OpenGL-only; running this launch without editor windows", LogType.warning);
+            return;
+        }
+        ImGUI = new ImGuiController(Renderer.GL.RawGL, Windows.Window, Windows.Input);
 
         SetDock();
         /// Preferences first: they carry the saved palette, which must be in place before
@@ -48,6 +52,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// that tears the ImGui context down, after which serializing the layout crashes.
         Engine.Engine.Instance.de_Closing = SaveIni + Engine.Engine.Instance.de_Closing;
 
+        /// A captured drag cannot survive losing the window: the mouse-up would go to
+        /// another app and the pointer would stay locked in raw mode.
+        Windows.Window.FocusChanged += OnWindowFocusChanged;
         Renderer.Instance.de_Dispose += Dispose;
 
         new CameraEditor();
@@ -234,79 +241,136 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         _harnessSelectDone = true;
     }
 
-    /// <summary>Accumulated virtual pointer offset while a drag has been wrapped around an edge.</summary>
-    private static Vector2 _dragWarpOffset;
+    /// <summary>True while a value drag owns the pointer in raw (hidden, locked) mode.</summary>
+    private static bool _dragCaptured;
+    /// <summary>Rect of the widget being dragged, in screen coordinates; the pointer is put
+    /// back over it when the captured drag ends so the hand does not have to move back.</summary>
+    private static Vector2 _dragItemMin, _dragItemMax;
+    /// <summary>A widget recorded its rect during the current capture. Cleared when a capture
+    /// starts, so a drag with no value widget (a window grip, a scrollbar) never restores to
+    /// the previous drag's widget.</summary>
+    private static bool _dragItemRecorded;
+    /// <summary>Where the drag "handle" sits along the recorded item (0 = left, 1 = right),
+    /// for widgets with a knob (sliders). Null for drag fields, whose whole rect is the handle.</summary>
+    private static float? _dragHandleFraction;
+    /// <summary>Set by the slider path while it submits; consumed by RememberDragItemRect.</summary>
+    private static float? _pendingDragHandleFraction;
     /// <summary>Snapshot of the popup owner's rect (the toolbar button that opened it).</summary>
     private static Vector2 _popupOwnerMin = new Vector2(-1f);
     private static Vector2 _popupOwnerMax = new Vector2(-1f);
     private static string? _popupOwnerId;
 
     /// <summary>
-    /// Wraps the pointer when a drag reaches a screen edge. ImGui's drag controls move a
-    /// value by the mouse delta, so without this every long slider had to be dragged in
-    /// several screen-widths. The real pointer is teleported to the opposite edge (with
-    /// <see cref="WindowInput.TeleportMouse"/> compensating the delta) and an offset keeps
-    /// ImGui's virtual pointer continuous, so the value never jumps.
+    /// Captures the pointer for the duration of a value drag. ImGui moves a slider by the
+    /// distance between the pointer and where it was pressed, but the OS pointer stops at
+    /// the screen edge, so a long slider could only be dragged across one screen-width.
+    /// While the drag is active the pointer is switched to raw mode: the OS cursor is
+    /// hidden and stays in place, and its reported position keeps accumulating raw motion
+    /// past any edge, so ImGui keeps receiving the virtual pointer and the value follows
+    /// the hand all the way. (Teleporting the pointer to the opposite edge — the previous
+    /// approach — made the value jump: ImGui's backend re-feeds the real position every
+    /// frame, silently overwriting the synthetic virtual one.)
     /// </summary>
     private static void UpdateMouseWrapping () {
         ImGuiIOPtr io = ImGui.GetIO();
-        /// A locked pointer (Raw mode) belongs to the scene view: its position is
-        /// meaningless for screen edges, and teleporting it fights the camera. Only
-        /// wrap while the OS pointer is free.
-        if (!Inputs.isMouseVisible) {
-            _dragWarpOffset = Vector2.Zero;
+
+        /// ImGui's mouse state lags the window by one frame: this method runs before
+        /// ImGui.NewFrame, so io.MouseDown still reports last frame's button. Sampling the live
+        /// Silk button ends the captured drag on the frame the user actually lets go, instead
+        /// of leaving the hidden pointer in place for one extra frame and making the restore
+        /// jump look asynchronous. The value itself is already final — ImGui applied the last
+        /// drag delta on the previous frame.
+        if (_dragCaptured && Windows.Input is { Mice.Count: > 0 }
+            && !Windows.Input.Mice[0].IsButtonPressed(Silk.NET.Input.MouseButton.Left)) {
+            EndDragCapture();
             return;
         }
-        bool dragging = io.MouseDown[0] && ImGui.IsAnyItemActive();
-        if (!dragging || Windows.Input is null || Windows.Input.Mice.Count == 0) {
-            _dragWarpOffset = Vector2.Zero;
+
+        /// A genuine value drag: the button went down on an active widget and has since moved
+        /// past ImGui's drag threshold. The threshold matters — with 0f every plain click
+        /// (a combo item, a checkbox, a tab) counted as a drag, so clicking anything hid and
+        /// locked the pointer, and selecting a render mode looked like the app had frozen.
+        /// A press that has not moved yet, a text field and a pointer already owned by the
+        /// scene/game view must all stay visible.
+        bool dragging = Inputs.isMouseVisible
+            && io.MouseDown[0]
+            && ImGui.IsAnyItemActive()
+            && !io.WantTextInput
+            && ImGui.IsMouseDragging(ImGuiMouseButton.Left);
+
+        if (!dragging) {
+            EndDragCapture();
             return;
         }
 
-        /// Resizing a window or moving a splitter is a legitimate drag-to-the-edge gesture,
-        /// and text selection follows the absolute pointer — neither should wrap.
-        ImGuiMouseCursor cursor = ImGui.GetMouseCursor();
-        if (io.WantTextInput
-            || cursor is ImGuiMouseCursor.ResizeEW or ImGuiMouseCursor.ResizeNS or ImGuiMouseCursor.ResizeAll
-            or ImGuiMouseCursor.ResizeNESW or ImGuiMouseCursor.ResizeNWSE)
-            return;
+        if (_dragCaptured) return;
+        if (Windows.Input is null || Windows.Input.Mice.Count == 0) return;
+        if (!Windows.Input.Mice[0].Cursor.IsSupported(Silk.NET.Input.CursorMode.Raw)) return;
 
-        Vector2 display = io.DisplaySize;
-        if (display.X < 2f || display.Y < 2f) return;
+        Windows.Input.Mice[0].Cursor.CursorMode = Silk.NET.Input.CursorMode.Raw;
+        _dragCaptured = true;
+        _dragItemRecorded = false;
+        _dragHandleFraction = null;
+    }
 
-        Vector2 real = Windows.Input.Mice[0].Position;
-        Vector2 virtualPos = real + _dragWarpOffset;
+    /// <summary>Called while a value widget is being submitted, to remember where it is.</summary>
+    private static void RememberDragItemRect () {
+        _dragItemMin = ImGui.GetItemRectMin();
+        _dragItemMax = ImGui.GetItemRectMax();
+        _dragItemRecorded = true;
+        _dragHandleFraction = _pendingDragHandleFraction;
+        _pendingDragHandleFraction = null;
+    }
 
-        /// The real pointer is what physically hits the screen edge; the virtual one keeps
-        /// travelling past it while the offset absorbs the teleports. The teleport target
-        /// must clear the opposite trigger threshold by a pixel, or the next frame would
-        /// immediately wrap again.
-        Vector2 warped = real;
-        bool shouldWarp = false;
+    /// <summary>
+    /// Restores the visible pointer at the end of a captured drag. Skips the restore when
+    /// something else (the scene view) took the pointer in the meantime and owns its mode.
+    /// </summary>
+    private static void EndDragCapture () {
+        if (!_dragCaptured) return;
+        _dragCaptured = false;
+        if (!Inputs.isMouseVisible) return;
+        if (Windows.Input is null || Windows.Input.Mice.Count == 0) return;
 
-        if (real.X <= 1f) {
-            warped.X = display.X - 3f;
-            shouldWarp = true;
-        } else if (display.X - 2f <= real.X) {
-            warped.X = 2f;
-            shouldWarp = true;
+        Silk.NET.Input.IMouse mouse = Windows.Input.Mice[0];
+        mouse.Cursor.CursorMode = Silk.NET.Input.CursorMode.Normal;
+
+        /// The captured drag moved the value while the OS pointer stayed put, so the widget
+        /// and its handle ended up somewhere else. Put the pointer back on the handle instead
+        /// of at the drag start, so the hand is already on it when the drag ends. A drag that
+        /// never touched one of our value widgets (a window resize grip, a scrollbar) records
+        /// no rect — then the pointer simply reappears where the OS left it.
+        ///
+        /// The rect is from the last frame the widget was active, which is the frame before
+        /// the release: ImGui processes the mouse-up after this method has already run, so the
+        /// recorded frame is always slightly older than the frame this restore happens on.
+        /// Checking freshness by frame distance therefore never matched, which is why the
+        /// pointer used to stay at the hidden spot after every drag.
+        if (_dragItemRecorded) {
+            Vector2 size = _dragItemMax - _dragItemMin;
+            Vector2 target = _dragItemMin + size*0.5f;
+
+            if (_dragHandleFraction is float fraction) {
+                /// Slider knobs follow the value, so the center of a long slider is not where
+                /// the knob is. ImGui lays the knob on the track inset by the frame padding:
+                /// keep clear of both ends.
+                ImGuiStylePtr style = ImGui.GetStyle();
+                float padding = MathF.Min(style.FramePadding.X, size.X*0.25f);
+                float grab = MathF.Min(style.GrabMinSize, size.X - padding*2f);
+                if (grab < 0f) grab = 0f;
+                target.X = _dragItemMin.X + padding + grab*0.5f
+                    + (size.X - padding*2f - grab)*Math.Clamp(fraction, 0f, 1f);
+            }
+
+            /// Through WindowInput so the engine's delta tracking does not see the jump.
+            WindowInput.TeleportMouse(target);
         }
-        if (real.Y <= 1f) {
-            warped.Y = display.Y - 3f;
-            shouldWarp = true;
-        } else if (display.Y - 2f <= real.Y) {
-            warped.Y = 2f;
-            shouldWarp = true;
-        }
+        _dragItemRecorded = false;
+        _dragHandleFraction = null;
+    }
 
-        if (shouldWarp) {
-            /// Keep the virtual pointer where it was; send the real one to the far edge.
-            WindowInput.TeleportMouse(warped);
-            _dragWarpOffset = virtualPos - warped;
-        }
-
-        /// Overrides the controller's absolute assignment inside ImGui.NewFrame.
-        io.AddMousePosEvent(virtualPos.X, virtualPos.Y);
+    private static void OnWindowFocusChanged (bool focused) {
+        if (!focused) EndDragCapture();
     }
 
     /// <summary>
@@ -364,7 +428,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         Renderer.GL.DrawBuffer(GLEnum.Back);
         Renderer.GL.Viewport(0, 0, (uint)Renderer.Instance.Stats.WindowSize.X, (uint)Renderer.Instance.Stats.WindowSize.Y);
         Renderer.GL.ClearColor(Constants.clearColor.X, Constants.clearColor.Y, Constants.clearColor.Z, 1f);
-        Renderer.GL.Clear((uint)ClearBufferMask.ColorBufferBit);
+        Renderer.GL.Clear(ClearBufferMask.ColorBufferBit);
 
         DrawToolbar();
         DrawCloseConfirmation();
@@ -1139,6 +1203,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             InvertedOrder(ref label);
         }
 
+        /// A fraction only belongs to the slider that just submitted it; clearing it here
+        /// keeps it from leaking onto the next widget drawn this frame.
+        _pendingDragHandleFraction = null;
+
         object? result = null;
         switch (value) {
             case int i:
@@ -1360,6 +1428,10 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
         }
 
+        /// A value widget being dragged: remember where it sits so the captured pointer can
+        /// be put back over it when the drag ends (see EndDragCapture).
+        if (ImGui.IsItemActive()) RememberDragItemRect();
+
         if (isReadonly) ImGui.EndDisabled();
 
         return result;
@@ -1395,6 +1467,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
 
         bool changed = ImGui.SliderFloat(label, ref value, min, max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        /// The knob sits where the value does; remember it so the captured pointer is put
+        /// back on the knob (not the track center) when the drag ends.
+        _pendingDragHandleFraction = max > min ? (value - min)/(max - min) : null;
         if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
             _sliderEditLabel = label;
             _sliderEditValue = value;
@@ -1655,6 +1730,8 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         if (_isClosing) return;
         _isClosing = true;
 
+        /// Never leave the OS pointer locked if the app closes mid-drag.
+        EndDragCapture();
         ImGUI.Dispose();
     }
 

@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
 
@@ -11,7 +11,7 @@ public sealed unsafe class ParticleRenderer {
     uint _instanceVbo;
     int _capacity;
 
-    static GL GL => Renderer.GL;
+    static Gfx GL => Renderer.GL;
 
     public ParticleRenderer (Mesh quadMesh, Material material, int capacity) {
         QuadMesh = quadMesh;

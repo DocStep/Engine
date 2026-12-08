@@ -36,10 +36,67 @@ public class GraphicsTab : IEditorTab {
         ImGui.Separator();
         EditorUI.DrawObject(CameraEditor.Instance!);
         ImGui.Separator();
-        EditorUI.DrawObject(Engine.Graphics.Renderer.Instance.PostProcess, 
-            [new InspectorName(nameof(Engine.Graphics.Renderer.Instance.PostProcess.Effects))]);
+        DrawPostProcessSettings();
 
         ImGui.End();
+    }
+
+    /// <summary>
+    /// Post-processing menu: a master switch plus one popup listing every effect with its own
+    /// toggle, instead of a raw object dump. The selection outline is not listed — it is an
+    /// overlay (see Gizmos), not an effect, and stays visible with post-processing off.
+    /// </summary>
+    private static void DrawPostProcessSettings () {
+        Engine.Graphics.PostProcessStack pp = Engine.Graphics.Renderer.Instance.PostProcess;
+
+        ImGui.TextDisabled("Post processing");
+        ImGui.Separator();
+
+        bool enabled = pp.Enabled;
+        if (ImGui.Checkbox("Post processing", ref enabled)) pp.Enabled = enabled;
+
+        ImGui.SameLine();
+        ImGui.TextDisabled($"toggle key: {InputKeyName(Engine.Input.Inputs.PPToggle)}");
+
+        int active = 0;
+        for (int i = 0; i < pp.Effects.Count; i++)
+            if (pp.Effects[i].Enabled) active++;
+
+        ImGui.SameLine();
+        if (ImGui.Button($"Effects ({active}/{pp.Effects.Count})"))
+            ImGui.OpenPopup("pp_effect_menu");
+
+        if (ImGui.BeginPopup("pp_effect_menu")) {
+            for (int i = 0; i < pp.Effects.Count; i++) {
+                Engine.Graphics.PostProcessPass pass = pp.Effects[i];
+                bool on = pass.Enabled;
+                if (ImGui.MenuItem(EffectName(pass), null, on)) pass.Enabled = !on;
+            }
+            ImGui.EndPopup();
+        }
+    }
+
+    /// <summary>Friendly menu label from the pass material's shader name.</summary>
+    private static string EffectName (Engine.Graphics.PostProcessPass pass) {
+        string name = pass.Material?.Name ?? "Effect";
+        if (name.Equals("Fxaa", StringComparison.OrdinalIgnoreCase)) return "FXAA";
+
+        /// "SelectionOutline" -> "Selection Outline"
+        System.Text.StringBuilder sb = new System.Text.StringBuilder(name.Length + 4);
+        for (int i = 0; i < name.Length; i++) {
+            if (i > 0 && char.IsUpper(name[i]) && !char.IsUpper(name[i - 1])) sb.Append(' ');
+            sb.Append(name[i]);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>First key bound to an action, or the action name when it has no keys.</summary>
+    private static string InputKeyName (string action) {
+        if (Engine.Input.Inputs.Actions is not null
+            && Engine.Input.Inputs.Actions.TryGetValue(action, out Engine.Input.InputsGroup? group)
+            && group.Keys.Count > 0)
+            return Engine.Input.Inputs.Key_Name(group.Keys[0]);
+        return action;
     }
 
     /// <summary>
@@ -66,10 +123,10 @@ public class GraphicsTab : IEditorTab {
         }
 
         ImGui.TextDisabled(Engine.Engine.Instance.IsEditor
-            ? "Max FPS caps gameplay simulation — the editor UI and viewport stay uncapped. 0 = no cap."
+            ? "Max FPS caps gameplay simulation - the editor UI and viewport stay uncapped. 0 = no cap."
             : "0 runs uncapped.");
 
-        ImGui.TextDisabled($"Render {Time.FPS} FPS   ·   Game {Time.GameFPS} FPS");
+        ImGui.TextDisabled($"Render {Time.FPS} FPS   |   Game {Time.GameFPS} FPS");
     }
 
     private static void DrawGizmoSettings () {
@@ -89,6 +146,11 @@ public class GraphicsTab : IEditorTab {
         bool drawSelected = Gizmos.drawSelected;
         if (ImGui.Checkbox("Selection handle", ref drawSelected))
             Gizmos.drawSelected = drawSelected;
+
+        ImGui.SameLine();
+        bool drawOutline = Gizmos.drawSelectionOutline;
+        if (ImGui.Checkbox("Selection outline", ref drawOutline))
+            Gizmos.drawSelectionOutline = drawOutline;
 
         ImGui.SameLine();
         bool drawGrid = Gizmos.drawGrid;

@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using Silk.NET.OpenGL;
 
 namespace Engine.Graphics;
@@ -30,7 +30,7 @@ public class HdrTexture : IAsset<HdrTexture> {
     }
 
     public static HdrTexture Load (string path, int part = 100) {
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
         HdrLoader.Load(path, out float[] data, out int width, out int height);
 
         HdrTexture tex = new HdrTexture {

@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 using Engine.Graphics;
 using static Engine.AssetsEngine;
 using static Engine.Graphics.Shader;
@@ -105,7 +105,7 @@ public static class Gizmos {
         _mesh_Arrow3DHead = Assets.Load<Mesh>(Path.Combine(Dirs.Models, "Arrow3DHead.fbx"))!;
     }
 
-    static GL GL = null!;
+    static Gfx GL = null!;
 
     public readonly static Mesh _mesh_CubeWireframe = null!;
     public readonly static Mesh _mesh_SphereWireframe = null!;
@@ -137,6 +137,12 @@ public static class Gizmos {
     /// Scene gizmo visibility, exposed in the Graphics tab. The master switch is
     /// Constants.drawGizmos (it also gates component/collider gizmos).
     public static bool drawSelected = true;
+    /// <summary>
+    /// Selection outline (the ring around selected meshes). It is a screen-space overlay, not a
+    /// post-processing effect, so it keeps its own switch and stays independent of the PP effects
+    /// menu and the post-processing master toggle.
+    /// </summary>
+    public static bool drawSelectionOutline = true;
     public static bool drawGrid = true;
     public static bool drawWorldAxes = true;
     public static bool drawSun = true;

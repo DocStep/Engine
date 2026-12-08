@@ -32,6 +32,12 @@ public static class EditorUIStyle {
     /// <summary>Popup edge: brighter than the in-window hairlines, or the menu has no visible frame.</summary>
     [DrawColor] public static Vector4 PopupBorderColor = new Vector4(0.320f, 0.305f, 0.285f, 1f);
 
+    /// <summary>
+    /// Gizmo overlay color — the selection outline ring (the only "gizmo" tint that is not an
+    /// axis color). Applied to the outline material every frame, so edits show up live.
+    /// </summary>
+    [DrawColor] public static Vector4 GizmoColor = new Vector4(0f, 1f, 1f, 1f);
+
     /// <summary>Toolbar buttons: the accent at a few brightnesses, so they read as one family.</summary>
     [Hide] public static Vector4 ToolbarButtonColor => AccentColor * new Vector4(0.34f, 0.34f, 0.34f, 1f);
     [Hide] public static Vector4 ToolbarButtonHovered => AccentColor * new Vector4(0.52f, 0.52f, 0.52f, 1f);
@@ -166,7 +172,7 @@ public static class EditorUIStyle {
     /// <summary>Style colors that the inspector edits, for cheap change detection.</summary>
     public static Vector4[] SnapshotColors () => [
         AccentColor, BackgroundColor, AmbientColor, InkColor,
-        MutedTextColor, LineColor, PopupBackgroundColor, PopupBorderColor,
+        MutedTextColor, LineColor, PopupBackgroundColor, PopupBorderColor, GizmoColor,
     ];
 
     /// <summary>True when any editable color differs from <paramref name="snapshot"/>.</summary>
@@ -192,6 +198,7 @@ public static class EditorUIStyle {
         public Vector4 Line = LineColor;
         public Vector4 PopupBackground = PopupBackgroundColor;
         public Vector4 PopupBorder = PopupBorderColor;
+        public Vector4 Gizmo = GizmoColor;
     }
 
     /// <summary>Current palette, for saving.</summary>
@@ -209,6 +216,7 @@ public static class EditorUIStyle {
         LineColor = style.Line;
         PopupBackgroundColor = style.PopupBackground;
         PopupBorderColor = style.PopupBorder;
+        GizmoColor = style.Gizmo;
     }
 
 }

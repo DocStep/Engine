@@ -11,7 +11,7 @@ public class PostProcessPass {
     public bool Enabled = true;
 
     public bool Ldr = false; /// true = runs after tonemap
-    [Newtonsoft.Json.JsonProperty] protected readonly Material Material;
+    [Newtonsoft.Json.JsonProperty] public readonly Material Material;
     public Action<Shader>? OnApply = null; /// per-frame uniforms, called after the shader is bound
 
 

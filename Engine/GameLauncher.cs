@@ -43,6 +43,7 @@ public static class GameLauncher {
         new Engine(new EngineEntryPoint() {
             Arguments = launchArgs,
             Editor = editor,
+            Packaged = options.Packaged,
             EditorRenderer = editor ? options.EditorRenderer : null,
             OnEditorLoad = editor ? options.OnEditorLoad : null,
             OnLoad = options.OnLoad,

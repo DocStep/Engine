@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using Silk.NET.OpenGL;
+using Engine.Graphics;
 
 namespace Engine;
 
@@ -15,7 +16,7 @@ public static class Screenshot {
     /// clean scene view in editor mode (no docked panels covering it).
     /// </summary>
     public static bool Capture (string path) {
-        GL gl = Graphics.Renderer.GL;
+        Gfx gl = Graphics.Renderer.GL;
         bool output = Environment.GetEnvironmentVariable("ENGINE_SHOT_SOURCE") == "output";
 
         int width = output ? Graphics.Renderer.Instance.Width : Windows.Window.Size.X;

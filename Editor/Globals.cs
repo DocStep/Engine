@@ -6,3 +6,4 @@ global using System.IO;
 
 
 global using Engine;
+global using Engine.Graphics;

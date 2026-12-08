@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Engine.Graphics.UI;
 
@@ -36,7 +36,7 @@ public partial class TextRenderer : IDisposable {
         public Vector2 UV;
     }
 
-    GL GL;
+    Gfx GL;
     FontAtlas _atlas;
     FontAtlas _graphAtlas;
     uint _vao, _vbo;

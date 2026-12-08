@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 
 namespace Editor.Graphics.UI;
 
@@ -21,7 +21,7 @@ public class RectGizmo : IDisposable {
         }
     }
 
-    GL GL;
+    Gfx GL;
     uint _vao, _vbo;
     Engine.Graphics.Material _material;
     Vector3 color = new Vector3(0f, 1f, 1f);

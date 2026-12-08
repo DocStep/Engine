@@ -27,6 +27,8 @@ public class MaterialBloomBlur : Material {
 
     public const string uDirection = "uDirection";
     public const string uRadius = "uRadius";
+    /// Taps per side (1..8), from RenderSettings.BloomSamples.
+    public const string uTaps = "uTaps";
 
     public override void ApplyCustom () {
         Vector2 bloomSize = Renderer.Instance.ActiveViewStack?.BloomSize ?? Vector2.One;
@@ -34,5 +36,6 @@ public class MaterialBloomBlur : Material {
             new Vector2(1f/Math.Max(1f, bloomSize.X), 1f/Math.Max(1f, bloomSize.Y)));
         shader.SetVector2(uDirection, direction);
         shader.SetFloat(uRadius, radius);
+        shader.SetInt(uTaps, Math.Clamp(Renderer.Instance.Settings.BloomSamples, 1, 8));
     }
 }

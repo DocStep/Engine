@@ -1,4 +1,4 @@
-﻿using Silk.NET.OpenGL;
+using Silk.NET.OpenGL;
 using StbTrueTypeSharp;
 
 namespace Engine.Graphics.UI;
@@ -7,7 +7,7 @@ namespace Engine.Graphics.UI;
 /// Baked font atlas for a single font at a single size
 public class FontAtlas : IDisposable {
 
-    GL? GL = null;
+    Gfx? GL = null;
     public uint TextureId;
     public int AtlasWidth;
     public int AtlasHeight;
@@ -23,7 +23,7 @@ public class FontAtlas : IDisposable {
 
     public static FontAtlas Load (FontRaw font, float fontSize) {
         byte[] fontData = font.Data;
-        GL gl = Renderer.GL;
+        Gfx gl = Renderer.GL;
 
         /// scale atlas resolution with font size; start here and grow if packing still overflows
         int atlasWidth = (int)Math.Max(512, Math.Ceiling(fontSize)*16);

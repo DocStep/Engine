@@ -68,11 +68,10 @@ public static class FbxLoader {
         MeshData data = new MeshData(vertices.ToArray(), indices.ToArray(), Silk.NET.OpenGL.PrimitiveType.Triangles) {
             SubMeshes = subMeshes.ToArray(),
         };
-        /// GenerateSmoothNormals does not override normals the file already carries, and the
-        /// Suzanne export ships per-face normals: it rendered as separated flat planes. Smooth
-        /// within a crease angle so real hard edges (cubes, gizmo arrows) keep their sharp
-        /// corners while organic low-poly meshes shade coherently.
-        data.SmoothNormals();
+        /// The file's authored normals are kept exactly as exported: Blender writes split
+        /// normals for sharp edges, so models like tools render with a smooth handle and flat
+        /// blades without any engine-side post-processing. GenerateSmoothNormals above only
+        /// fills meshes that carry no normals at all; re-averaging here would destroy that.
         return data;
     }
 }

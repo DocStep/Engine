@@ -353,11 +353,19 @@ public static class Inputs {
 
     /// <summary> de_distance <-? </summary>
     public static void Update () {
+        /// Shortcuts like Ctrl+Z must not also fire the plain-key action bound to Z (PP toggle).
+        /// While Ctrl or Alt is held, only actions whose own bindings are modifiers (Ctrl, Alt,
+        /// Shift, Ctrl+C crouch) keep evaluating; everything else reports no keyboard input for
+        /// the frame. Shift is excluded here so Shift+W style combinations still drive movement.
+        bool commandModifier = WindowInput.GetKey(Keys.LeftControl) || WindowInput.GetKey(Keys.RightControl)
+            || WindowInput.GetKey(Keys.LeftAlt) || WindowInput.GetKey(Keys.RightAlt);
+
         foreach (KeyValuePair<string, InputsGroup> actionKV in Actions) {
             InputsGroup group = actionKV.Value;
             group.pressedDown = false;
             group.pressed = false;
             group.pressedUp = false;
+            if (commandModifier && !BindsModifierKey(group)) continue;
             for (int k = 0; k < group.Keys.Count; k++) {
                 /// Wheel Key Exclusions — WheelUp/WheelDown are pulsed once per Update by InputState, not held
                 if (group.Keys[k] == Keys.WheelUp) {
@@ -397,6 +405,20 @@ public static class Inputs {
         de_UpdateInput?.Invoke();
 
         //Log.log("MousePos_Scene", MousePos_Scene);
+    }
+
+
+    /// <summary>True when one of the group's keys is itself a modifier (Ctrl/Alt/Shift).</summary>
+    private static bool BindsModifierKey (InputsGroup group) {
+        for (int k = 0; k < group.Keys.Count; k++) {
+            switch (group.Keys[k]) {
+                case Keys.LeftControl or Keys.RightControl:
+                case Keys.LeftAlt or Keys.RightAlt:
+                case Keys.LeftShift or Keys.RightShift:
+                    return true;
+            }
+        }
+        return false;
     }
 
 
