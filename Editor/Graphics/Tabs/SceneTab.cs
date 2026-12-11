@@ -29,6 +29,7 @@ public class SceneTab : IEditorTab {
 
         EditorUI.Instance.UpdateSceneRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
         EditorUI.Instance.UpdateUIHovered(ImGui.IsItemHovered());
+        CameraEditor.Instance?.DrawSelectionRect();
 
         if (!Engine.Input.Inputs.isMouseVisible) {
             Vector2 mousePos_Scene = Engine.Input.WindowInput.Mouse!.Position - ImGui.GetItemRectMin();

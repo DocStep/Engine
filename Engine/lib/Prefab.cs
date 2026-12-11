@@ -50,6 +50,16 @@ public static class Prefab {
     public static void SaveObjects (List<GameObject> roots, string path) {
         path = Dirs.ResolveAssetWritePath(path);
         PrepareChunkData(roots);
+        File.WriteAllText(path, SerializeObjects(roots));
+    }
+
+    /// <summary>
+    /// The exact JSON a save would write, without touching the file. The scene uses it to tell
+    /// real edits from bookkeeping-only dirty flags: engine internals mark the scene dirty
+    /// freely, so "unsaved changes" means the serialized content changed, not the flag.
+    /// Chunk data is not prepared here — flushing sidecar packs is a save-time side effect.
+    /// </summary>
+    public static string SerializeObjects (List<GameObject> roots) {
         PrefabContext ctx = new PrefabContext();
         List<GameObject> flat = new List<GameObject>();
         HashSet<GameObject> seen = new HashSet<GameObject>();
@@ -64,7 +74,7 @@ public static class Prefab {
             ["Roots"] = new JArray(roots.Where(ctx.WriteIds.ContainsKey).Select(g => ctx.WriteIds[g])),
             ["Objects"] = WriteObjects(flat, ctx),
         };
-        File.WriteAllText(path, json.ToString(Formatting.Indented));
+        return json.ToString(Formatting.Indented);
     }
 
     /// Mirror of SaveObjects — returns every root GameObject, in file order.

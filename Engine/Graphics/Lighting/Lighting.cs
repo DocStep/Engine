@@ -14,6 +14,15 @@ public static class Lighting {
     [Hide] public static List<SunLight> SunLights = new List<SunLight>();
     [Hide] public static List<PointLight> PointLights = new List<PointLight>();
 
+    /// <summary>
+    /// Editor thumbnails render with one fixed sun instead of the scene's lights, so an asset
+    /// preview reads the same no matter which scene is open. Set only around a preview render.
+    /// </summary>
+    [Hide, Newtonsoft.Json.JsonIgnore] public static bool PreviewSunEnabled;
+    [Hide, Newtonsoft.Json.JsonIgnore] public static Vector3 PreviewSunDirection = new Vector3(-0.45f, -0.7f, -0.55f);
+    [Hide, Newtonsoft.Json.JsonIgnore] public static Vector3 PreviewSunColor = new Vector3(1f, 0.97f, 0.92f);
+    [Hide, Newtonsoft.Json.JsonIgnore] public static float PreviewSunIntensity = 3f;
+
     [Hide] public static SunLight? mainLight ;
     [Hide] public static SunLight? MainLight {
         get => 0 < SunLights.Count ? SunLights[0] : null;
@@ -138,6 +147,22 @@ public static class Lighting {
             sunLightIntensityAvg += light.Intensity;
             count++;
         }
+
+        /// Previews ignore the scene's suns and use the fixed thumbnail sun instead.
+        if (PreviewSunEnabled) {
+            EnsureCapacity(ref _sunDir, 1);
+            EnsureCapacity(ref _sunColor, 1);
+            EnsureCapacity(ref _sunIntensity, 1);
+            EnsureCapacity(ref _sunShadow, 1);
+            Vector3 direction = PreviewSunDirection;
+            _sunDir[0] = 0.0001f < direction.LengthSquared() ? Vector3.Normalize(direction) : -Vector3.UnitY;
+            _sunColor[0] = PreviewSunColor;
+            _sunIntensity[0] = PreviewSunIntensity;
+            _sunShadow[0] = 0f;
+            count = 1;
+            sunLightIntensityAvg = PreviewSunIntensity;
+        }
+
         sunLightIntensityAvg /= Math.Max(1, count);
 
         if (0 < count) {

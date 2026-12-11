@@ -189,6 +189,7 @@ public static class Inputs {
 
     public const string CameraDrag = nameof(CameraDrag);
     public const string CameraFocus = nameof(CameraFocus);
+    public const string CameraFocusSelection = nameof(CameraFocusSelection);
     public const string CameraFocusMaterial = nameof(CameraFocusMaterial);
     public const string GizmoLocal = nameof(GizmoLocal);
 
@@ -243,6 +244,7 @@ public static class Inputs {
 
         [CameraDrag] = new([Keys.Mouse2], hidden: true),
         [CameraFocus] = new([Keys.F], hidden: true),
+        [CameraFocusSelection] = new([Keys.Z], hidden: true),
         [CameraFocusMaterial] = new([Keys.T], hidden: true),
         [GizmoLocal] = new([Keys.X], hidden: true),
 
@@ -253,7 +255,7 @@ public static class Inputs {
         [Temp] = new InputsGroup(new List<Keys>() { Keys.RightBracket }, hidden: true),
         [EditorSave] = new InputsGroup(new List<Keys>() { Keys.O }, hidden: true),
         [Exit] = new InputsGroup(new List<Keys>() { Keys.Escape }, hidden: true),
-        [PPToggle] = new InputsGroup(new List<Keys>() { Keys.Z }, hidden: true),
+        [PPToggle] = new InputsGroup(new List<Keys>() { Keys.P }, hidden: true),
         [FullscreenToogle] = new InputsGroup(new List<Keys>() { Keys.F11 }, hidden: true),
     };
 
@@ -389,16 +391,27 @@ public static class Inputs {
             (Actions[MoveUp].pressed ? 1 : 0) + (Actions[MoveDown].pressed ? -1 : 0), 
             (Actions[MoveForward].pressed ? 1 : 0) + (Actions[MoveBack].pressed ? -1 : 0));
 
-        /// Mouse
-        MousePos_Window = WindowInput.MousePos;
-        MousePos = MousePos_Window;
-        MouseDelta = WindowInput.MouseDelta;
-
-        /// Wheel
-        Wheel = WindowInput.WheelDelta;
-
-        isMouseOver_Window = 0 <= MousePos_Window.X && MousePos_Window.X < Windows.Window.Size.X && 0 <= MousePos_Window.Y && MousePos_Window.Y < Windows.Window.Size.Y;
+        /// Mouse. Only read while the pointer is actually over the app: once it left the
+        /// window the OS keeps reporting the last in-window position, and reading it made
+        /// the engine think the mouse was still there. The exception is a captured (hidden,
+        /// raw-mode) pointer — its virtual position deliberately keeps accumulating past the
+        /// window edges during mouse-look and camera drags, so it must always be read.
+        bool pointerCaptured = !isMouseVisible;
+        Vector2 rawMousePos = WindowInput.MousePos;
+        isMouseOver_Window = pointerCaptured
+            || (0 <= rawMousePos.X && rawMousePos.X < Windows.Window.Size.X
+                && 0 <= rawMousePos.Y && rawMousePos.Y < Windows.Window.Size.Y);
         isMouseOver = isMouseOver_Window;
+
+        if (isMouseOver_Window) {
+            MousePos_Window = rawMousePos;
+            MousePos = MousePos_Window;
+            MouseDelta = WindowInput.MouseDelta;
+            Wheel = WindowInput.WheelDelta;
+        } else {
+            MouseDelta = Vector2.Zero;
+            Wheel = 0f;
+        }
 
         if (isGameplayBlocked) BlockGameplayInput();
 

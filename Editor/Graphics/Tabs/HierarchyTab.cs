@@ -1,4 +1,5 @@
 ﻿using ImGuiNET;
+using System.Runtime.CompilerServices;
 
 namespace Editor.Graphics;
 
@@ -18,8 +19,15 @@ public class HierarchyTab : IEditorTab {
     private bool _moveAfter;
     private bool _hasMoveRequest;
     private GameObject? _expandOnNextFrame;
+    /// <summary>Scene-view selection asks the tree to open its ancestors and scroll to it (item: focus selection in hierarchy).</summary>
+    private static GameObject? _pendingReveal;
+    private HashSet<GameObject>? _revealOpenAncestors;
+    private GameObject? _revealScrollTarget;
     private string? _prefabToInstantiate;
     private Transform? _prefabParent;
+    /// <summary>Substring filter for scene objects; empty shows the normal tree.</summary>
+    private static string _search = string.Empty;
+    private const int maxSearchResults = 200;
 
 
     public void Draw () {
@@ -33,9 +41,17 @@ public class HierarchyTab : IEditorTab {
 
         Scene? scene = SceneManager.ActiveScene;
         if (scene is not null) {
+            PreparePendingReveal();
+
+            /// Scene name and object search share one toolbar row: two full-width fields
+            /// stacked above the tree cost vertical space for no reason.
+            float rowWidth = ImGui.GetContentRegionAvail().X;
+            float spacing = ImGui.GetStyle().ItemSpacing.X;
+            float searchWidth = MathF.Min(150f, MathF.Max(90f, rowWidth*0.45f));
+
             ImGui.PushStyleColor(ImGuiCol.Text, EditorUIStyle.AccentColor);
             string sceneName = scene.Name;
-            ImGui.SetNextItemWidth(-1);
+            ImGui.SetNextItemWidth(MathF.Max(60f, rowWidth - searchWidth - spacing));
             bool sceneNameChanged = ImGui.InputText("##SceneName", ref sceneName, 256);
             if (sceneNameChanged) {
                 scene.Name = sceneName;
@@ -43,33 +59,128 @@ public class HierarchyTab : IEditorTab {
             }
             if (ImGui.IsItemDeactivatedAfterEdit()) Project.RenameSceneFile(scene);
             ImGui.PopStyleColor();
-            ImGui.Separator();
-            ImGui.Button("Scene Root", new System.Numerics.Vector2(-1f, 0f));
-            DrawRootDropTarget();
 
-            foreach (GameObject go in scene.GameObjects) {
-                if (go.Transform.Parent is null) DrawHierarchyNode(go);
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(searchWidth);
+            ImGui.InputTextWithHint("##HierarchySearch", "Search...", ref _search, 128);
+            ImGui.Separator();
+
+            string query = _search.Trim();
+            if (query.Length == 0) {
+                ImGui.Button("Scene Root", new System.Numerics.Vector2(-1f, 0f));
+                DrawRootDropTarget();
+
+                foreach (GameObject go in scene.GameObjects) {
+                    if (go.Transform.Parent is null) DrawHierarchyNode(go);
+                }
+            } else {
+                DrawSearchResults(scene, query);
             }
 
             DrawEmptySpaceDropTarget();
             DrawAddGameObjectContext();
             ApplyPendingMutations();
+            FinishPendingReveal();
         }
 
         ImGui.End();
         ImGui.PopStyleVar(3);
     }
 
-    private void ApplyPendingMutations () {
-        if (_hasMoveRequest && _toMove is not null && _moveReference is not null) {
-            MoveRelative(_toMove, _moveReference, _moveAfter);
+    /// <summary>
+    /// Selecting an object in the scene view should show where it lives: open every ancestor
+    /// and scroll the tree to its row. Called from the scene-click selection path.
+    /// </summary>
+    public static void Reveal (GameObject go) {
+        if (go is null or { Destroyed: true }) return;
+        _pendingReveal = go;
+    }
+
+    private void PreparePendingReveal () {
+        if (_pendingReveal is not GameObject reveal) return;
+        _pendingReveal = null;
+
+        /// An object filtered out by the search has no row to scroll to; drop the filter then.
+        string query = _search.Trim();
+        if (query.Length > 0 && (reveal.Name is null || !reveal.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            _search = string.Empty;
+
+        _revealOpenAncestors ??= new HashSet<GameObject>();
+        _revealOpenAncestors.Clear();
+        for (Transform? ancestor = reveal.Transform.Parent; ancestor is not null; ancestor = ancestor.Parent)
+            _revealOpenAncestors.Add(ancestor.gameObject);
+        _revealScrollTarget = reveal;
+    }
+
+    private void FinishPendingReveal () {
+        _revealOpenAncestors?.Clear();
+        _revealScrollTarget = null;
+    }
+
+    /// <summary>Flat list of every scene object whose name matches the query.</summary>
+    private void DrawSearchResults (Scene scene, string query) {
+        int shown = 0;
+        foreach (GameObject go in scene.GameObjects) {
+            if (go.Name is null || !go.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+
+            ImGui.PushID(go.GetHashCode());
+
+            /// Indent by depth so a result still hints at where it lives in the scene.
+            int depth = 0;
+            for (Transform? parent = go.Transform.Parent; parent is not null; parent = parent.Parent) depth++;
+            float indent = depth * ImGui.GetStyle().IndentSpacing;
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Min(indent, 80f));
+
+            if (ImGui.Selectable(go.Name, Gizmos._gizmo_Selected.IsSelected(go)))
+                Gizmos._gizmo_Selected.UpdateSelected(go);
+
+            if (_revealScrollTarget == go) {
+                ImGui.SetScrollHereY(0.35f);
+                _revealScrollTarget = null;
+            }
+
+            if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+                FocusOn(go);
+
+            ImGui.PopID();
+
+            if (maxSearchResults <= ++shown) break;
+        }
+        if (shown == 0) ImGui.TextDisabled("No matching objects");
+    }
+
+    /// <summary>Jumps the editor camera to an object, mirroring the camera focus shortcut.</summary>
+    private static void FocusOn (GameObject go) {
+        CameraEditor.Instance?.FocusAtPoint(go.Transform.Position);
+    }
+
+    private void ApplyPendingMutations () {        if (_hasMoveRequest && _toMove is not null && _moveReference is not null) {
+            GameObject moved = _toMove;
+            Transform? oldParent = moved.Transform.Parent;
+            int oldIndex = IndexInParent(moved, oldParent);
+            MoveRelative(moved, _moveReference, _moveAfter);
+            Transform? newParent = moved.Transform.Parent;
+            int newIndex = IndexInParent(moved, newParent);
+            SceneManager.ActiveScene?.MarkDirty();
+            EditorHistory.Record($"hierarchy-move:{RuntimeHelpers.GetHashCode(moved)}",
+                () => PlaceInParent(moved, oldParent, oldIndex),
+                () => PlaceInParent(moved, newParent, newIndex));
             _toMove = null;
             _moveReference = null;
             _hasMoveRequest = false;
         }
 
         if (_hasReparentRequest && _toReparent is not null) {
-            _toReparent.Transform.Parent = _newParent;
+            GameObject reparented = _toReparent;
+            Transform? oldParent = reparented.Transform.Parent;
+            int oldIndex = IndexInParent(reparented, oldParent);
+            Transform? newParent = _newParent;
+            reparented.Transform.Parent = newParent;
+            int newIndex = IndexInParent(reparented, newParent);
+            SceneManager.ActiveScene?.MarkDirty();
+            EditorHistory.Record($"hierarchy-reparent:{RuntimeHelpers.GetHashCode(reparented)}",
+                () => PlaceInParent(reparented, oldParent, oldIndex),
+                () => PlaceInParent(reparented, newParent, newIndex));
             _toReparent = null;
             _newParent = null;
             _hasReparentRequest = false;
@@ -123,8 +234,14 @@ public class HierarchyTab : IEditorTab {
             ImGui.SetNextItemOpen(true);
             _expandOnNextFrame = null;
         }
+        if (_revealOpenAncestors is not null && _revealOpenAncestors.Remove(go))
+            ImGui.SetNextItemOpen(true);
 
         bool open = ImGui.TreeNodeEx(go.Name, flags);
+        if (_revealScrollTarget == go) {
+            ImGui.SetScrollHereY(0.35f);
+            _revealScrollTarget = null;
+        }
         Vector2 itemMin = ImGui.GetItemRectMin();
         Vector2 itemMax = ImGui.GetItemRectMax();
         bool hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
@@ -203,6 +320,8 @@ public class HierarchyTab : IEditorTab {
             root.Transform.Parent = parent;
             if (worldPosition.HasValue) root.Transform.Position = worldPosition.Value;
             Gizmos._gizmo_Selected.UpdateSelected(root);
+            /// A new root lands at the end of the tree, usually below the fold.
+            Reveal(root);
             SceneManager.ActiveScene?.MarkDirty();
             return root;
         } catch (Exception ex) {
@@ -255,6 +374,26 @@ public class HierarchyTab : IEditorTab {
         int target = after ? referenceIndex + 1 : referenceIndex;
         if (0 <= currentIndex && currentIndex < target) target--;
         return target;
+    }
+
+    /// <summary>Sibling index of an object, or -1 when it lives in another parent.</summary>
+    private static int IndexInParent (GameObject gameObject, Transform? parent) {
+        if (parent is not null) return parent.Children.IndexOf(gameObject.Transform);
+        Scene? scene = SceneManager.ActiveScene;
+        return scene?.GameObjects.IndexOf(gameObject) ?? -1;
+    }
+
+    /// <summary>Moves an object under a parent and restores its sibling index; used by undo.</summary>
+    private static void PlaceInParent (GameObject gameObject, Transform? parent, int index) {
+        gameObject.Transform.Parent = parent;
+        Scene? scene = SceneManager.ActiveScene;
+        if (index < 0) {
+            SceneManager.ActiveScene?.MarkDirty();
+            return;
+        }
+        if (parent is not null) parent.MoveChild(gameObject.Transform, index);
+        else scene?.MoveGameObject(gameObject, index);
+        SceneManager.ActiveScene?.MarkDirty();
     }
     private static unsafe void DrawDropIndicator (Vector2 itemMin, Vector2 itemMax, bool hovered) {
         if (!hovered) return;

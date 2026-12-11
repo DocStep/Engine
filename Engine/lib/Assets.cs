@@ -127,6 +127,16 @@ public static class Assets {
             asset = T.Load(fullPath);
             if (asset is null) return null;
             asset.Path = relativePath;
+            /// A .mat deserializes through Json.Read, which never runs Material.OnLoaded —
+            /// unlike the scene loader, which calls it for inline assets. Without this, disk
+            /// materials kept their texture placeholders (handle 0: every textured material
+            /// drew black) and skipped the shader-default fill. Scoped to Material because
+            /// Mesh already has a [OnDeserialized] hook and would upload twice.
+            if (asset is Graphics.Material materialAsset) materialAsset.OnLoaded();
+            /// Same identity rule for shaders: the file name is the name, not the "unnamed"
+            /// string baked into the file.
+            if (asset is Graphics.Shader shaderAsset && shaderAsset.Path is { Length: > 0 } shaderPath)
+                shaderAsset.Name = Path.GetFileNameWithoutExtension(shaderPath);
         } catch (Exception) {
             throw;
             //throw new Exception($"Failed to load {typeof(T).Name} from '{path}': {e.Message}.", e);

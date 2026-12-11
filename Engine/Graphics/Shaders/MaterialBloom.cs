@@ -9,9 +9,15 @@ namespace Engine.Graphics;
 public class MaterialBloomPrefilter : Material {
     public MaterialBloomPrefilter (Shader shader) : base(shader) { }
 
+    public const string uThreshold = "uThreshold";
+    public const string uKnee = "uKnee";
+
     public override void ApplyCustom () {
         Vector2 viewSize = Renderer.Instance.ActiveViewSize;
         shader.SetVector2(Shader.uTexelSize, new Vector2(1f/viewSize.X, 1f/viewSize.Y));
+        RenderSettings settings = Renderer.Instance.Settings;
+        shader.SetFloat(uThreshold, settings.BloomThreshold);
+        shader.SetFloat(uKnee, settings.BloomKnee);
     }
 }
 
@@ -35,7 +41,9 @@ public class MaterialBloomBlur : Material {
         shader.SetVector2(Shader.uTexelSize,
             new Vector2(1f/Math.Max(1f, bloomSize.X), 1f/Math.Max(1f, bloomSize.Y)));
         shader.SetVector2(uDirection, direction);
-        shader.SetFloat(uRadius, radius);
+        /// Radius is the user-facing "halo spread"; the per-material default is the fallback
+        /// for previews, which have no render settings of their own.
+        shader.SetFloat(uRadius, Math.Max(0.5f, Renderer.Instance.Settings.BloomRadius));
         shader.SetInt(uTaps, Math.Clamp(Renderer.Instance.Settings.BloomSamples, 1, 8));
     }
 }

@@ -19,6 +19,17 @@ public abstract class Component {
         }
     }
 
+    /// <summary>
+    /// The component's own switch, ignoring whether its GameObject is active. The inspector
+    /// binds this: a disabled GameObject used to make every component's checkbox read
+    /// unchecked, and clicking one there flipped the component's flag invisibly.
+    /// </summary>
+    [Hide][JsonIgnore]
+    public bool EnabledLocal {
+        get => enabled;
+        set => Enabled = value;
+    }
+
     [Hide, Readonly] public readonly long Id = Lib.Id;
 
     [Hide, JsonIgnore] protected GameObject _gameObject = null!;

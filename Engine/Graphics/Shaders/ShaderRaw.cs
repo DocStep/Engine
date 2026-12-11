@@ -1,4 +1,4 @@
-﻿
+
 namespace Engine.Graphics;
 
 
@@ -6,7 +6,7 @@ public class ShaderRaw : IAsset<ShaderRaw> {
 
     public string Name { get; set; } = "Unnamed";
     public long Id { get; set; }
-    public string? Path { get; set; }
+    [Hide] public string? Path { get; set; }
 
     public string source = null!;
 

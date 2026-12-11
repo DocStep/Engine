@@ -82,14 +82,25 @@ public class GameTab : IEditorTab {
                 ImGui.Image((IntPtr)renderer.GameViewTexture, imageSize, new Vector2(0, 1), new Vector2(1, 0));
                 /// Escape releases the pointer in the editor (Unity-style). Clicking the game
                 /// view gives it back: the game gets its input and the editor panels lose it.
-                if (ImGui.IsItemClicked() && Inputs.isMouseVisible
-                    && Engine.Engine.Instance.EngineState == EngineStates.Ready) {
+                /// Gameplay is blocked while the pointer is visible, so the click also locks
+                /// the pointer — that is what "focus" means for the running game.
+                if (ImGui.IsItemClicked() && Engine.Engine.Instance.EngineState == EngineStates.Ready) {
                     EditorUI.SetGameplayFocus(true);
                     Inputs.MouseHide();
                 }
             } else {
                 ImGui.GetWindowDrawList().AddRectFilled(cursor + offset, cursor + offset + imageSize,
                     ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 1)));
+            }
+
+            /// A left click anywhere in the Game panel — the letterbox included — hands the
+            /// running game its input back. Gating this on the image item made clicks land
+            /// only on the exact texture rect (and not at all while the first frame rendered).
+            if (Engine.Engine.Instance.EngineState == EngineStates.Ready
+                && ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows)
+                && ImGui.IsMouseClicked(ImGuiMouseButton.Left)) {
+                EditorUI.SetGameplayFocus(true);
+                Inputs.MouseHide();
             }
         }
 

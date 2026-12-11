@@ -1,4 +1,4 @@
-﻿namespace Engine.Graphics.UI;
+namespace Engine.Graphics.UI;
 
 
 /// Raw font file bytes, loaded once and reused to bake atlases at any size
@@ -6,7 +6,7 @@ public class FontRaw : IAsset<FontRaw> {
 
     public string Name { get; set; } = null!;
     public long Id { get; set; }
-    public string? Path { get; set; }
+    [Hide] public string? Path { get; set; }
 
     public byte[] Data { get; private set; } = null!;
 

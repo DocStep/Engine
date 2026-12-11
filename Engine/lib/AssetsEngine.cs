@@ -20,6 +20,22 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _sh_Unlit = new Shader("src/Shaders/Unlit_Vertex.shader", "src/Shaders/Unlit_Fragment.shader", "Unlit", isLit: false);
         SaveBuiltin(_sh_Unlit, "src/Shaders/Unlit.shader");
         ///
+        /// Default transparent unlit program: the missing member of the standard set
+        /// (lit / unlit / skybox / UI). Texture-capable and view-normal aware, so it works
+        /// for glass panes, cards and decals without hand-authoring a shader.
+        /// The authoring files live in the project; a checkout that predates them (or a
+        /// packaged build without them) still starts by compiling the embedded copy.
+        bool unlitTransparentSources = File.Exists(Dirs.ResolveAssetPath("src/Shaders/Unlit_Tex_Vertex.shader"))
+            && File.Exists(Dirs.ResolveAssetPath("src/Shaders/UnlitTransparent_Fragment.shader"));
+        if (unlitTransparentSources) {
+            _sh_UnlitTransparent = new Shader("src/Shaders/Unlit_Tex_Vertex.shader",
+                "src/Shaders/UnlitTransparent_Fragment.shader", "UnlitTransparent", isLit: false);
+            SaveBuiltin(_sh_UnlitTransparent, "src/Shaders/UnlitTransparent.shader");
+        } else {
+            _sh_UnlitTransparent = new Shader(UnlitTransparentVertexSource, UnlitTransparentFragmentSource,
+                "UnlitTransparent", isLit: false, fromSource: true);
+        }
+        ///
         _sh_Unlit_Instanced = new Shader("src/Shaders/Unlit_Instanced_Vertex.shader", 
             "src/Shaders/Unlit_Fragment.shader", "Unlit_Instanced", isLit: false);
         SaveBuiltin(_sh_Unlit_Instanced, "src/Shaders/Unlit_Instanced.shader");
@@ -35,6 +51,18 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _mat_Unlit = new Material(_sh_Unlit) { Name = "Unlit", };
         _mat_Unlit.SetVector3(uColor, Constants.white);
         SaveBuiltin(_mat_Unlit, "src/Materials/Unlit.mat");
+        ///
+        _mat_UnlitTransparent = new Material(_sh_UnlitTransparent) {
+            Name = "UnlitTransparent",
+            Pass = RenderPass.Transparent,
+            DepthWrite = false,
+        };
+        _mat_UnlitTransparent.SetVector3(uColor, Constants.white);
+        _mat_UnlitTransparent.SetFloat("uAlpha", 0.5f);
+        /// Only persist the asset when it references real source files; otherwise its
+        /// serialized shader would carry empty source paths and fail to load next run.
+        if (unlitTransparentSources)
+            SaveBuiltin(_mat_UnlitTransparent, "src/Materials/UnlitTransparent.mat");
         ///
         _mat_UI = new Graphics.UI.MaterialUI(_sh_UI) { Name = "UI", };
         SaveBuiltin(_mat_UI, "src/Materials/UI.mat");
@@ -230,6 +258,43 @@ public class AssetsEngine : Singleton<AssetsEngine> {
         _tex_White = Texture.Load("src/Textures/White.png");
     }
 
+    /// Embedded copy of <c>src/Shaders/Unlit_Tex_Vertex.shader</c>, used only when the project
+    /// has no such file. Keeps the standard material set usable in any checkout and in packaged
+    /// builds, and means a missing project file can never take down the static constructor.
+    private const string UnlitTransparentVertexSource = """
+        #version 330 core
+        layout (location = 0) in vec3 aPosition;
+        layout (location = 2) in vec2 aUV;
+        uniform mat4 uModel;
+        uniform mat4 uView;
+        uniform mat4 uProjection;
+        out vec3 vWorldPos;
+        out vec2 vUV;
+        void main () {
+            vWorldPos = (uModel * vec4(aPosition, 1.0)).xyz;
+            vUV = aUV;
+            gl_Position = uProjection * uView * uModel * vec4(aPosition, 1.0);
+        }
+        """;
+
+    /// Embedded copy of <c>src/Shaders/UnlitTransparent_Fragment.shader</c>.
+    private const string UnlitTransparentFragmentSource = """
+        #version 330 core
+        in vec3 vWorldPos;
+        in vec2 vUV;
+        uniform sampler2D uTexture;
+        uniform int uHasTexture = 0;
+        uniform vec3 uColor = vec3(1.0);
+        uniform float uAlpha = 0.5;
+        layout (location = 0) out vec4 FragColor;
+        layout (location = 1) out vec3 FragNormal;
+        void main () {
+            vec4 texel = uHasTexture == 1 ? texture(uTexture, vUV) : vec4(1.0);
+            FragColor = vec4(uColor*texel.rgb, texel.a*uAlpha);
+            FragNormal = vec3(0.0, 0.0, 1.0);
+        }
+        """;
+
     /// Built-in shaders/materials are generated defaults, not authoritative copies. They are
     /// written only when missing: re-saving every launch silently overwrote project edits to
     /// these files. Path is still assigned so references to built-ins stay path-based.
@@ -245,11 +310,13 @@ public class AssetsEngine : Singleton<AssetsEngine> {
     /// Stylized smooth-lighting program used by RenderMode.Ambient as a lit-material override.
     public readonly static Shader _sh_Ambient = null!;
     public readonly static Shader _sh_Unlit = null!;
+    public readonly static Shader _sh_UnlitTransparent = null!;
     public readonly static Shader _sh_Unlit_Instanced = null!;
     public readonly static Shader _sh_UI = null!;
 
     public readonly static Material _mat_Lit = null!;
     public readonly static Material _mat_Unlit = null!;
+    public readonly static Material _mat_UnlitTransparent = null!;
     public readonly static Graphics.UI.MaterialUI _mat_UI = null!;
 
     public readonly static Shader _sh_Skybox = null!;

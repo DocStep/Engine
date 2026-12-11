@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using ImGuiNET;
 using Engine;
 using Engine.Graphics;
 using Engine.Input;
@@ -99,6 +100,11 @@ public sealed class CameraEditor : Camera {
     [Hide] private float cameraDragStartX;
     [Hide] private float cameraDragStartY;
     [Hide] private bool isCameraDragging;
+
+    /// <summary>Screen-space rectangle selection: LMB press starts a drag, release commits it.</summary>
+    [Hide] private Vector2? _selectRectStart;
+    [Hide] private Vector2? _selectRectEnd;
+    [Hide] private bool _selectRectDragging;
 
     /// <summary>Ctrl+G follow: the camera keeps its offset to the selected object and
     /// rides it as it moves/animated.</summary>
@@ -210,6 +216,10 @@ public sealed class CameraEditor : Camera {
             || (RawPressed(Alt) && RawPressed(LMB))
             || RawPressed(CameraDrag);
 
+        /// A rectangle selection still has to commit when the button is released over a
+        /// panel or outside the window.
+        if (_selectRectStart is not null && RawPressedUp(LMB)) FinishSelectionDrag();
+
         if (!EditorUI.Instance.isSceneUIHovered && !cameraGesture && !mouseBlocked) {
             focusing();
             if (!Inputs.isMouseVisible) Inputs.MouseShow();
@@ -299,9 +309,18 @@ public sealed class CameraEditor : Camera {
         }
 
 
-        if (RawPressedDown(Inputs.CameraFocus)) 
-            if (Gizmos._gizmo_Selected.go_selected is not null) 
-                FocusAtPoint(Gizmos._gizmo_Selected.go_selected.Transform.Position);
+        /// F frames the selection at whichever anchor the gizmo uses (Z switches Pivot/Center),
+        /// so the camera and the handles always agree on the same point — like Unity.
+        if (RawPressedDown(Inputs.CameraFocus) && Gizmos._gizmo_Selected.go_selected is not null)
+            FocusAtPoint(Gizmos._gizmo_Selected.GizmoPosition());
+
+        /// Z toggles the tool handle anchor: Pivot (the object origin) or Center (the middle
+        /// of the selected meshes' bounds). F then focuses that same point.
+        if (RawPressedDown(Inputs.CameraFocusSelection)) Gizmos._gizmo_Selected.TogglePivotMode();
+
+        /// A camera gesture takes over from an in-progress rectangle instead of committing it.
+        if (_selectRectStart is not null && (RawPressed(RMB) || RawPressed(Alt)))
+            ResetSelectionDrag();
 
         /// Zoom
         if (WindowInput.WheelDelta != 0) {
@@ -312,19 +331,24 @@ public sealed class CameraEditor : Camera {
         if (RawPressedDown(Reset)) SetTransformDefault();
         if (RawPressedDown(CameraFocusMaterial)) SetTransformMaterialPreview();
 
-        /// Select
+        /// Select / rectangle select. Selection commits on release: a press-and-drag paints a
+        /// screen rectangle and selects everything it touches, while a plain click still picks
+        /// the object under the pointer like before.
         if (!EditorUI.Instance.isUIClick) {
-            if (GetRayMouse(out Ray ray)) {
-                if (RawPressedDown(LMB) && !RawPressed(Alt) && !RawPressed(RMB)
-                    && !Gizmos._gizmo_Selected.isInteracting) {
-                    Raycast.RaycastSceneMesh(SceneManager.ActiveScene, ray, out MeshComponent? hitMeshComp, out Vector3 hitPos, out Vector3 hitNormal);
-                    if (hitMeshComp is not null) {
-                        if (RawPressed(Inputs.Ctrl)) Gizmos._gizmo_Selected.ToggleSelected(hitMeshComp.gameObject);
-                        else Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
-                    } else if (!RawPressed(Inputs.Ctrl)) {
-                        Gizmos._gizmo_Selected.UpdateSelected(null);
-                    }
+            if (RawPressedDown(LMB) && !RawPressed(Alt) && !RawPressed(RMB)
+                && !Gizmos._gizmo_Selected.isInteracting) {
+                _selectRectStart = Inputs.MousePos;
+                _selectRectEnd = _selectRectStart;
+                _selectRectDragging = false;
+            } else if (_selectRectStart is not null && RawPressed(LMB)) {
+                _selectRectEnd = Inputs.MousePos;
+                if (!_selectRectDragging) {
+                    Vector2 drag = _selectRectEnd.Value - _selectRectStart.Value;
+                    if (_clickDragThresholdPixels*_clickDragThresholdPixels < drag.LengthSquared())
+                        _selectRectDragging = true;
                 }
+            } else if (_selectRectStart is not null && RawPressedUp(LMB)) {
+                FinishSelectionDrag();
             }
         }
 
@@ -438,6 +462,127 @@ public sealed class CameraEditor : Camera {
         focusTargetOrbitCenterPos = pos;
         focusTargetCameraPos = pos - _forward*dist;
         isFocusing = true;
+    }
+
+    /// <summary>Commits the pending press as either a plain pick (no drag) or a rectangle selection.</summary>
+    private void FinishSelectionDrag () {
+        Vector2 start = _selectRectStart ?? Vector2.Zero;
+        Vector2 end = _selectRectEnd ?? Inputs.MousePos;
+        bool wasDragging = _selectRectDragging;
+        ResetSelectionDrag();
+
+        Scene? scene = SceneManager.ActiveScene;
+        if (scene is null) return;
+
+        if (wasDragging) {
+            ApplyRectSelection(scene, start, end);
+            /// Any selection made in the scene scrolls the Hierarchy to the primary object.
+            if (Gizmos._gizmo_Selected.go_selected is GameObject primary) HierarchyTab.Reveal(primary);
+            return;
+        }
+
+        if (!GetRayMouse(out Ray ray)) return;
+        Raycast.RaycastSceneMesh(scene, ray, out MeshComponent? hitMeshComp, out _, out _);
+        if (hitMeshComp is not null) {
+            if (RawPressed(Inputs.Ctrl)) {
+                Gizmos._gizmo_Selected.ToggleSelected(hitMeshComp.gameObject);
+                if (Gizmos._gizmo_Selected.IsSelected(hitMeshComp.gameObject))
+                    HierarchyTab.Reveal(hitMeshComp.gameObject);
+            } else {
+                Gizmos._gizmo_Selected.UpdateSelected(hitMeshComp.gameObject, fromSceneClick: true);
+            }
+        } else if (!RawPressed(Inputs.Ctrl)) {
+            Gizmos._gizmo_Selected.UpdateSelected(null);
+        }
+    }
+
+    private void ResetSelectionDrag () {
+        _selectRectStart = null;
+        _selectRectEnd = null;
+        _selectRectDragging = false;
+    }
+
+    /// <summary>Selects every scene mesh whose projected bounds touch the drag rectangle.</summary>
+    private static void ApplyRectSelection (Scene scene, Vector2 start, Vector2 end) {
+        Vector2 min = Vector2.Min(start, end);
+        Vector2 max = Vector2.Max(start, end);
+        if ((max - min).LengthSquared() < _clickDragThresholdPixels*_clickDragThresholdPixels) return;
+
+        Vector2 rectMin = EditorUI.Instance._sceneRectMin;
+        Vector2 size = EditorUI.Instance.SceneAvail;
+        Matrix4x4 viewProj = RendererEditor.Instance.m4x4_View * RendererEditor.Instance.m4x4_Projection;
+
+        List<GameObject> hits = new();
+        foreach (GameObject go in scene.GameObjects) {
+            if (go is null or { Destroyed: true }) continue;
+            MeshComponent? meshComp = go.GetComponent<MeshComponent>();
+            if (meshComp?.Mesh is null) continue;
+
+            AABB bounds = meshComp.Mesh.LocalAABB.Transformed(go.Transform.GetWorldMatrix());
+            if (BoundsIntersectRect(bounds, viewProj, rectMin, size, min, max)) hits.Add(go);
+        }
+
+        Gizmos._gizmo_Selected.SetSelection(hits);
+    }
+
+    /// <summary>Projects an AABB and tests the screen footprint against the drag rectangle.</summary>
+    private static bool BoundsIntersectRect (AABB bounds, Matrix4x4 viewProj, Vector2 rectMin,
+        Vector2 size, Vector2 min, Vector2 max) {
+        Vector2 projectedMin = new(float.MaxValue);
+        Vector2 projectedMax = new(float.MinValue);
+        bool any = false;
+
+        for (int i = 0; i < 8; i++) {
+            Vector3 corner = new(
+                (i & 1) == 0 ? bounds.Min.X : bounds.Max.X,
+                (i & 2) == 0 ? bounds.Min.Y : bounds.Max.Y,
+                (i & 4) == 0 ? bounds.Min.Z : bounds.Max.Z);
+            if (!TryProjectToScene(corner, viewProj, rectMin, size, out Vector2 projected)) continue;
+
+            projectedMin = Vector2.Min(projectedMin, projected);
+            projectedMax = Vector2.Max(projectedMax, projected);
+            any = true;
+        }
+
+        if (!any) return false;
+        return min.X <= projectedMax.X && max.X >= projectedMin.X
+            && min.Y <= projectedMax.Y && max.Y >= projectedMin.Y;
+    }
+
+    private static bool TryProjectToScene (Vector3 world, Matrix4x4 viewProj, Vector2 rectMin,
+        Vector2 size, out Vector2 screen) {
+        Vector4 clip = Vector4.Transform(new Vector4(world, 1f), viewProj);
+        if (clip.W <= 1e-5f) {
+            screen = default;
+            return false;
+        }
+
+        Vector2 ndc = new Vector2(clip.X/clip.W, clip.Y/clip.W);
+        screen = new Vector2(
+            rectMin.X + (ndc.X*0.5f + 0.5f)*MathF.Max(size.X, 1f),
+            rectMin.Y + (0.5f - ndc.Y*0.5f)*MathF.Max(size.Y, 1f));
+        return true;
+    }
+
+    /// <summary>Draws the in-progress rectangle; the Scene tab calls this inside an ImGui frame.</summary>
+    public void DrawSelectionRect () {
+        if (_selectRectStart is not Vector2 start || _selectRectEnd is not Vector2 end || !_selectRectDragging) return;
+
+        /// The band is stored in scene-image pixels (mouse minus the panel origin), but the
+        /// draw list works in window coordinates — without the origin it appeared shifted
+        /// up-left by the Scene panel's own position.
+        start += EditorUI.Instance._sceneRectMin;
+        end += EditorUI.Instance._sceneRectMin;
+        Vector2 min = Vector2.Min(start, end);
+        Vector2 max = Vector2.Max(start, end);
+        ImDrawListPtr drawList = ImGui.GetForegroundDrawList();
+        drawList.PushClipRect(EditorUI.Instance._sceneRectMin, EditorUI.Instance._sceneRectMax, false);
+
+        Vector4 accent = EditorUIStyle.AccentColor;
+        drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(accent.X, accent.Y, accent.Z, 0.15f)));
+        drawList.AddRect(min, max, ImGui.GetColorU32(new Vector4(accent.X, accent.Y, accent.Z, 0.9f)), 0, ImDrawFlags.None, 1.5f);
+
+        drawList.PopClipRect();
     }
 
 

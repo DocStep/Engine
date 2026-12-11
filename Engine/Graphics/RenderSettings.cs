@@ -43,33 +43,40 @@ public class RenderSettings {
     [ChangeStep(8)]
     public int AOSamples = 16;
 
-    [InspectorName("FXAA")]
+    /// <summary>Controlled from the Graphics tab's post-processing list, so it is not in the object dump.</summary>
+    [Hide]
     public bool FXAA = true;
 
-    [InspectorName("Bloom")]
+    /// <summary>Controlled from the Graphics tab's post-processing list.</summary>
+    [Hide]
     public bool Bloom = true;
 
-    [InspectorName("Bloom intensity")]
-    [Range(0f, 3f)]
-    [ChangeStep(0.1f)]
+    /// <summary>Luminance where the glow starts; below it surfaces do not glow at all.</summary>
+    [Hide]
+    public float BloomThreshold = 1.15f;
+
+    /// <summary>Soft transition width below the threshold (fraction of it), so the glow has no hard edge.</summary>
+    [Hide]
+    public float BloomKnee = 0.6f;
+
+    /// <summary>How much of the blurred glow is added back in the tonemap pass.</summary>
+    [Hide]
     public float BloomIntensity = 0.7f;
 
+    /// <summary>Halo spread: Gaussian tap spacing in bloom-buffer texels.</summary>
+    [Hide]
+    public float BloomRadius = 2f;
+
     /// <summary>Bloom buffer downscale: 2 = half resolution (sharp), 8 = eighth (cheap, soft).</summary>
-    [InspectorName("Bloom resolution")]
-    [Range(2, 8)]
-    [ChangeStep(1)]
+    [Hide]
     public int BloomResolution = 4;
 
     /// <summary>Taps per side in the separable Gaussian blur. More taps = wider, smoother halo.</summary>
-    [InspectorName("Bloom samples")]
-    [Range(1, 8)]
-    [ChangeStep(1)]
+    [Hide]
     public int BloomSamples = 4;
 
     /// <summary>How many H/V blur passes run; each pass doubles the halo spread.</summary>
-    [InspectorName("Bloom blur passes")]
-    [Range(1, 4)]
-    [ChangeStep(1)]
+    [Hide]
     public int BloomBlurPasses = 2;
 
     /// <summary>
@@ -79,6 +86,14 @@ public class RenderSettings {
     /// </summary>
     [InspectorName("Render mode")]
     public RenderMode Mode = RenderMode.Raster;
+
+    /// <summary>
+    /// Material asset drawn as the fullscreen sky (procedural/cloud skyboxes). Empty keeps the
+    /// texture/HDR sky. The asset still contributes reflections and ambient light, so a custom
+    /// sky changes the look of the horizon without relighting the scene.
+    /// </summary>
+    [Hide]
+    public string SkyboxMaterialPath = "";
 
     /// <summary>
     /// Graphics API to start with; applies on the next launch (the device is chosen before the
@@ -149,6 +164,8 @@ public class RenderSettings {
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SCALE"), out int aoScale)) SsaoDownscale = Math.Clamp(aoScale, 1, 4);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_AO_SAMPLES"), out int aoSamples)) AOSamples = Math.Clamp(aoSamples, 4, 128);
         if (int.TryParse(Environment.GetEnvironmentVariable("ENGINE_SHADOW"), out int shadow)) ShadowResolution = Math.Clamp(shadow, 256, 8192);
+        if (Environment.GetEnvironmentVariable("ENGINE_SKYBOX_MATERIAL") is { Length: > 0 } skyMaterial)
+            SkyboxMaterialPath = skyMaterial;
     }
 
 }

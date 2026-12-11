@@ -24,6 +24,14 @@ public class Shader : IAsset<Shader> {
     }
 
     /// <summary>
+    /// Compile-time toggles, injected as <c>#define NAME VALUE</c> lines right after the
+    /// <c>#version</c> directive. This is how GLSL's own preprocessor is used for modularity:
+    /// one source file can compile into several variants (e.g. USE_CLOUDS on or off) and the
+    /// body of the shader wraps the optional work in <c>#ifdef</c> blocks.
+    /// </summary>
+    public Dictionary<string, string> Defines = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Builds a shader straight from GLSL source. Used by engine-owned effects whose source is
     /// embedded (the ray tracer) so the effect works in any project without shipping asset files.
     /// </summary>
@@ -37,7 +45,13 @@ public class Shader : IAsset<Shader> {
 
     public void Compile () => Compile(Assets.LoadText(VertexSourcePath), Assets.LoadText(FragmentSourcePath));
 
+    /// <summary>Recompiles from disk after <see cref="Defines"/> changed; materials repick defaults via Generation.</summary>
+    public void Recompile () => Compile();
+
     private void Compile (string vertexSource, string fragmentSource) {
+
+        vertexSource = Preprocess(vertexSource, VertexSourcePath);
+        fragmentSource = Preprocess(fragmentSource, FragmentSourcePath);
 
         uint vertex = CompileShader(ShaderType.VertexShader, vertexSource);
         uint fragment = CompileShader(ShaderType.FragmentShader, fragmentSource);
@@ -92,6 +106,77 @@ public class Shader : IAsset<Shader> {
 
         return shaderId;
     }
+
+    /// <remarks>Tolerates CRLF: Multiline <c>$</c> matches before <c>\n</c>, so a trailing
+    /// <c>\r</c> must be allowed or a file saved with Windows line endings silently keeps its
+    /// <c>#include</c> lines (the driver then rejects them with C7529).</remarks>
+    static readonly Regex IncludeRx = new(
+        "^[ \t]*#[ \t]*include[ \t]+[<\"']([^>\"']+)[>\"'][ \t\r]*$",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+    static readonly Regex VersionRx = new(
+        "^[ \t]*#[ \t]*version[ \t]+[^\\n]*",
+        RegexOptions.Multiline | RegexOptions.Compiled);
+
+    /// <summary>
+    /// GLSL has no <c>#include</c>, so this expands <c>#include "path"</c> lines before the
+    /// source reaches the driver. Each file is included once per compilation (diamond includes
+    /// are fine), paths resolve relative to the including file first, then src/Shaders, then
+    /// the asset root. <see cref="Defines"/> are injected right after the #version line.
+    /// </summary>
+    string Preprocess (string source, string sourcePath, HashSet<string>? included = null) {
+        included ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        string expanded = IncludeRx.Replace(source, match => {
+            string includePath = match.Groups[1].Value.Replace('\\', '/');
+            string? resolved = ResolveIncludePath(includePath, sourcePath);
+            if (resolved is null) {
+                Log.log($"Shader '{Name}': include not found: {includePath}", LogType.warning);
+                return match.Value;
+            }
+            if (!included.Add(resolved)) return string.Empty; /// include-once
+            try {
+                return Preprocess(Assets.LoadText(resolved), resolved, included);
+            } catch (FileNotFoundException) {
+                Log.log($"Shader '{Name}': include not found: {includePath}", LogType.warning);
+                return match.Value;
+            }
+        });
+
+        if (Defines.Count == 0) return expanded;
+
+        System.Text.StringBuilder defines = new();
+        foreach ((string name, string value) in Defines) {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            defines.Append(string.IsNullOrWhiteSpace(value) ? $"#define {name}\n" : $"#define {name} {value}\n");
+        }
+
+        Match version = VersionRx.Match(expanded);
+        if (version.Success)
+            return expanded.Insert(version.Index + version.Length, "\n" + defines);
+
+        /// Without a #version line the defines still have to precede every use.
+        return defines + expanded;
+    }
+
+    static string? ResolveIncludePath (string includePath, string sourcePath) {
+        if (includePath.StartsWith("src/", StringComparison.OrdinalIgnoreCase))
+            return includePath;
+
+        string? directory = System.IO.Path.GetDirectoryName(sourcePath)?.Replace('\\', '/');
+        string[] candidates = {
+            directory is { Length: > 0 } ? $"{directory.TrimEnd('/')}/{includePath}" : includePath,
+            $"src/Shaders/{includePath}",
+            $"src/{includePath}",
+        };
+        foreach (string candidate in candidates) {
+            try {
+                if (File.Exists(Dirs.ResolveAssetPath(candidate))) return candidate;
+            } catch (Exception ex) when (ex is IOException or ArgumentException) {
+                /// A malformed candidate path just does not exist.
+            }
+        }
+        return null;
+    }
     public void Rebind () {
 
     }
@@ -107,8 +192,9 @@ public class Shader : IAsset<Shader> {
     }*/
 
     public string Name { get; set; } = "Unnamed";
-    public long Id { get; set; }
-    public string? Path { get; set; }
+    /// <summary>Runtime identity only — never persisted; the shader file name is the real one.</summary>
+    [JsonIgnore, Hide] public long Id { get; set; }
+    [Hide] public string? Path { get; set; }
 
     [JsonProperty] private readonly string VertexSourcePath;
     [JsonProperty] private readonly string FragmentSourcePath;
@@ -154,7 +240,11 @@ public class Shader : IAsset<Shader> {
         uShadowAmbientSpecular, uShadowAmbientDiffuse,
 
         uExposure,
+        uTime,
     };
+
+    /// <summary>Seconds since app start, uploaded per draw for animated shaders (wind, water, clouds).</summary>
+    public const string uTime = "uTime";
 
 
     [JsonIgnore, Hide] 
@@ -243,6 +333,8 @@ public class Shader : IAsset<Shader> {
     [JsonIgnore, Hide] public const string uBloomIntensity = "uBloomIntensity";
     [JsonIgnore, Hide] public const string uTexture = "uTexture";
     [JsonIgnore, Hide] public const string uHasTexture = "uHasTexture";
+    [JsonIgnore, Hide] public const string uNormalMap = "uNormalMap";
+    [JsonIgnore, Hide] public const string uHasNormalMap = "uHasNormalMap";
     [JsonIgnore, Hide] public const string uSmoothness = "uSmoothness";
     [JsonIgnore, Hide] public const string uRoughness = "uRoughness";
     [JsonIgnore, Hide] public const string uMetallic = "uMetallic";

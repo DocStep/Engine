@@ -30,6 +30,44 @@ public static class WinLib {
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow (IntPtr hwnd);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetCursorPos (out NativePoint point);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint (NativePoint point);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetAncestor (IntPtr hwnd, uint flags);
+
+    private const uint GA_ROOT = 2;
+
+    /// <summary>
+    /// True when the OS cursor is physically over this window (or one of its child windows).
+    /// Hovering another application that sits on top of ours leaves GLFW without mouse-move
+    /// events, so the last known pointer position goes stale and the UI keeps highlighting —
+    /// and reacting to — whatever was under the pointer when it left. Hit-testing the cursor
+    /// against the window lets the editor drop those hover states. Non-Windows platforms
+    /// report focused, i.e. keep the old behavior.
+    /// </summary>
+    public static bool IsCursorOverWindow (IWindow window) {
+        if (!OperatingSystem.IsWindows()) return true;
+        var win32 = window.Native?.Win32;
+        if (win32 is null) return true;
+
+        if (!GetCursorPos(out NativePoint point)) return true;
+        IntPtr under = WindowFromPoint(point);
+        if (under == IntPtr.Zero) return false;
+
+        IntPtr hwnd = win32.Value.Hwnd;
+        return under == hwnd || GetAncestor(under, GA_ROOT) == hwnd;
+    }
+
     const int SW_SHOWNOACTIVATE = 4;
     /// SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
     const uint SWP_SHOW_NOACTIVATE = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0040;

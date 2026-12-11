@@ -38,6 +38,10 @@ public class GizmoSelected : IDisposable {
     public SelectedPositionGizmoMode selectedPositionMode;
     public SelectedRotationGizmoMode selectedRotationMode;
     public SelectedScaleGizmoMode selectedScaleMode;
+    /// <summary>Where the handles sit: the primary pivot or the selection's bounds centre.</summary>
+    public GizmoPivotMode pivotMode = GizmoPivotMode.Center;
+    /// <summary>Handle position used by the draw pass; refreshed after drag handlers ran.</summary>
+    private Vector3 gizmoPos;
     public bool isInteracting => selectedPositionMode != SelectedPositionGizmoMode.None
         || selectedPositionOverMode != SelectedPositionGizmoMode.None
         || selectedRotationMode != SelectedRotationGizmoMode.None
@@ -109,7 +113,7 @@ public class GizmoSelected : IDisposable {
         Transform tr_obj = go_selected.Transform;
         Matrix4x4.Invert(Renderer.Instance.m4x4_View, out Matrix4x4 invView);
         Vector3 camPos = invView.Translation;
-        Vector3 _objPos = tr_obj.Position;
+        Vector3 _objPos = GizmoPosition();
         Quaternion _objRot = tr_obj.Rotation;
         /// View-space depth keeps the gizmo a constant size on screen. Euclidean
         /// distance also grows toward the screen edges at equal depth, which used to
@@ -365,6 +369,9 @@ public class GizmoSelected : IDisposable {
         DrawRectOutline();
         GL.Disable(EnableCap.DepthTest);
         GL.DepthMask(false);
+        /// Re-read the handle position: a drag may have moved the selection this frame, and
+        /// in Center mode the bounds middle moves with it.
+        gizmoPos = GizmoPosition();
         try {
             switch (selectedGizmoMode) {
                 case SelectedGizmoMode.Position:
@@ -386,7 +393,7 @@ public class GizmoSelected : IDisposable {
         if (go_selected is null) return;
 
         Transform tr_obj = go_selected.Transform;
-        Vector3 _objPos = tr_obj.Position;
+        Vector3 _objPos = gizmoPos;
         float _dist = ViewDistance(_objPos);
         bool isColorSelected;
 
@@ -416,7 +423,7 @@ public class GizmoSelected : IDisposable {
         }
 
         /// Axes
-        Vector3 pos3 = go_selected.Transform.Position;
+        Vector3 pos3 = gizmoPos;
         float axisLen = _dist*_axisLength;
         float headSize = _dist*_arrowHeadSize;
 
@@ -768,6 +775,48 @@ public class GizmoSelected : IDisposable {
     }
 
 
+    /// <summary>
+    /// Handle anchor: the primary object's pivot, or (Center mode) the middle of the
+    /// selection's combined mesh bounds. Objects without a mesh fall back to their pivot.
+    /// </summary>
+    public Vector3 GizmoPosition () {
+        if (pivotMode == GizmoPivotMode.Pivot || go_selected is null or { Destroyed: true })
+            return go_selected?.Transform.Position ?? Vector3.Zero;
+        return TryGetSelectionCenter(out Vector3 center) ? center : go_selected.Transform.Position;
+    }
+
+    /// <summary>Z: switch between Unity's Pivot and Center handle modes.</summary>
+    public void TogglePivotMode () {
+        pivotMode = pivotMode == GizmoPivotMode.Pivot ? GizmoPivotMode.Center : GizmoPivotMode.Pivot;
+        EditorToast.ShowInfo($"Gizmo: {pivotMode} (F focuses this point)");
+    }
+
+    /// <summary>World-space middle of the selection's mesh bounds (pivots for non-meshes).</summary>
+    public bool TryGetSelectionCenter (out Vector3 center) {
+        Vector3 boundsMin = new(float.MaxValue);
+        Vector3 boundsMax = new(float.MinValue);
+        bool any = false;
+
+        void Extend (GameObject go) {
+            if (go is null or { Destroyed: true }) return;
+            MeshComponent? meshComp = go.GetComponent<MeshComponent>();
+            if (meshComp?.Mesh is not null) {
+                AABB bounds = meshComp.Mesh.LocalAABB.Transformed(go.Transform.GetWorldMatrix());
+                boundsMin = Vector3.Min(boundsMin, bounds.Min);
+                boundsMax = Vector3.Max(boundsMax, bounds.Max);
+            } else {
+                boundsMin = Vector3.Min(boundsMin, go.Transform.Position);
+                boundsMax = Vector3.Max(boundsMax, go.Transform.Position);
+            }
+            any = true;
+        }
+
+        foreach (GameObject go in selection) Extend(go);
+        if (selection.Count == 0) Extend(go_selected);
+        center = any ? (boundsMin + boundsMax)*0.5f : Vector3.Zero;
+        return any;
+    }
+
     public void SetGizmoMode (SelectedGizmoMode mode) {
         if (selectedGizmoMode == mode) return;
         selectedPositionMode = SelectedPositionGizmoMode.None;
@@ -836,6 +885,8 @@ public class GizmoSelected : IDisposable {
 
     /// <summary>Replaces the selection with <paramref name="go"/> (null clears it).</summary>
     public void UpdateSelected (GameObject? go, bool fromSceneClick = false) {
+        /// Selecting a scene object takes the Inspector off an asset file.
+        EditorUI.selectedAssetPath = null;
         skipSelectionClick = fromSceneClick && Inputs.RawPressedDown(Inputs.LMB);
         selection.Clear();
         if (go is not null) {
@@ -844,10 +895,28 @@ public class GizmoSelected : IDisposable {
             selection.Add(go);
         }
         ApplyPrimary(go);
+        if (fromSceneClick && go is not null) HierarchyTab.Reveal(go);
+    }
+
+    /// <summary>Rectangle selection: replaces the selection with every object the drag covered.</summary>
+    public void SetSelection (List<GameObject> objects) {
+        EditorUI.selectedAssetPath = null;
+        selection.Clear();
+
+        GameObject? primary = null;
+        foreach (GameObject go in objects) {
+            if (go is null or { Destroyed: true }) continue;
+            GameObject target = go.GetComponent<MeshComponent>()?.gameObject ?? go;
+            if (selection.Contains(target)) continue;
+            selection.Add(target);
+            primary = target;
+        }
+        ApplyPrimary(primary);
     }
 
     /// <summary>Ctrl-click selection: adds or removes <paramref name="go"/>.</summary>
     public void ToggleSelected (GameObject go) {
+        EditorUI.selectedAssetPath = null;
         MeshComponent? meshComp = go.GetComponent<MeshComponent>();
         if (meshComp is not null) go = meshComp.gameObject;
 

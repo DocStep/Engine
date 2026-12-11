@@ -67,7 +67,7 @@ public class BuildTab : IEditorTab {
         ImGui.BeginDisabled(_isPublishing);
         if (ImGui.BeginTable("##BuildSettings", 2,
                 ImGuiTableFlags.SizingFixedFit | ImGuiTableFlags.SizingStretchProp)) {
-            ImGui.TableSetupColumn("##label", ImGuiTableColumnFlags.WidthFixed);
+            ImGui.TableSetupColumn("##label", ImGuiTableColumnFlags.WidthFixed, 260f);
             ImGui.TableSetupColumn("##value", ImGuiTableColumnFlags.WidthStretch);
 
             DrawSettingRow("Game project (.csproj)");

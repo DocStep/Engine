@@ -26,7 +26,7 @@ public class Mesh : IAsset<Mesh>, IOnLoaded {
 
     public string Name { get; set; } = nameof(Mesh);
     public long Id { get; set; }
-    public string? Path { get; set; }
+    [Hide] public string? Path { get; set; }
 
     public MeshData? Data;
     public AABB LocalAABB;

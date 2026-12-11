@@ -49,7 +49,35 @@ public class Scene : IAsset<Scene> {
         MarkDirtyIfEditing();
     }
     public void MarkDirty () => IsDirty = true;
-    public void MarkSaved () => IsDirty = false;
+    public void MarkSaved () {
+        IsDirty = false;
+        _savedSnapshot = SerializeContent();
+    }
+
+    /// <summary>Serialized scene as it was last loaded or saved; null before the first snapshot.</summary>
+    [JsonIgnore] private string? _savedSnapshot;
+
+    /// <summary>
+    /// True only when the scene would be written differently than it was last loaded or saved.
+    /// The raw dirty flag is optimistic: engine bookkeeping (component registration, streaming,
+    /// editor syncs) can set it without a serialized value changing, which used to pop the save
+    /// prompt on a plain scene switch. Comparing the serialized content keeps that prompt
+    /// meaningful — and, unlike comparing the file's hash with itself, it also notices real
+    /// in-memory edits, which no disk write had ever reflected.
+    /// </summary>
+    [JsonIgnore]
+    public bool HasUnsavedChanges {
+        get {
+            if (!IsDirty) return false;
+            return _savedSnapshot is null || !string.Equals(SerializeContent(), _savedSnapshot, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>Exactly what <see cref="Save"/> would write for the current objects.</summary>
+    private string SerializeContent () {
+        List<GameObject> roots = Objects.Where(go => go.Transform.Parent is null).ToList();
+        return Prefab.SerializeObjects(roots);
+    }
     internal static void MarkDirtyIfEditing () {
         if (ArgsUtils.isEditor && Engine.Instance.EngineState == EngineStates.Paused)
             SceneManager.ActiveScene?.MarkDirty();

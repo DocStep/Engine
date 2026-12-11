@@ -163,7 +163,9 @@ public static class EditorUIStyle {
         style.Colors[(int)ImGuiCol.TextSelectedBg] = AccentColor * new Vector4(1, 1, 1, 0.35f);
         style.Colors[(int)ImGuiCol.DragDropTarget] = AccentColor;
 
-        style.Colors[(int)ImGuiCol.NavHighlight] = AccentColor;
+        /// No keyboard-navigation outline: it drew a colored rectangle around the last active
+        /// widget (tabs, buttons) that read as a "selected" state the editor never intends.
+        style.Colors[(int)ImGuiCol.NavHighlight] = new Vector4(0f, 0f, 0f, 0f);
         style.Colors[(int)ImGuiCol.NavWindowingHighlight] = new Vector4(1f, 1f, 1f, 0.7f);
         style.Colors[(int)ImGuiCol.NavWindowingDimBg] = new Vector4(0f, 0f, 0f, 0.25f);
         style.Colors[(int)ImGuiCol.ModalWindowDimBg] = new Vector4(0f, 0f, 0f, 0.5f);

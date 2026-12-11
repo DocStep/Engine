@@ -36,18 +36,65 @@ public class GraphicsTab : IEditorTab {
         ImGui.Separator();
         EditorUI.DrawObject(CameraEditor.Instance!);
         ImGui.Separator();
+        DrawSkyboxSettings();
+        ImGui.Separator();
         DrawPostProcessSettings();
 
         ImGui.End();
     }
 
+    /// <summary>Skybox material picked in this session; reloaded when the saved path changes.</summary>
+    private static Engine.Graphics.Material? _skyboxMaterial;
+    private static string _skyboxMaterialPath = "";
+
     /// <summary>
-    /// Post-processing menu: a master switch plus one popup listing every effect with its own
-    /// toggle, instead of a raw object dump. The selection outline is not listed — it is an
-    /// overlay (see Gizmos), not an effect, and stays visible with post-processing off.
+    /// Skybox section: choose a fullscreen sky material asset (procedural or cloud skybox).
+    /// The material is drawn by the renderer instead of the equirect/HDR image; clearing it
+    /// falls back to the texture sky.
+    /// </summary>
+    private static void DrawSkyboxSettings () {
+        Engine.Graphics.RenderSettings settings = Engine.Graphics.Renderer.Instance.Settings;
+
+        ImGui.TextDisabled("Skybox");
+        ImGui.Separator();
+
+        /// Reload when the path changed outside this panel (settings load, env override).
+        string path = settings.SkyboxMaterialPath ?? "";
+        if (!string.Equals(path, _skyboxMaterialPath, StringComparison.OrdinalIgnoreCase)) {
+            _skyboxMaterialPath = path;
+            _skyboxMaterial = null;
+            if (path.Length > 0) {
+                try { _skyboxMaterial = Assets.Load<Engine.Graphics.Material>(path); }
+                catch (Exception ex) { Log.log($"Skybox material '{path}' failed to load: {ex.Message}", LogType.warning); }
+            }
+        }
+
+        object? picked = EditorUI.DrawAssetReference("Skybox Material", _skyboxMaterial, typeof(Engine.Graphics.Material));
+        if (picked is Engine.Graphics.Material material) {
+            _skyboxMaterial = material;
+            _skyboxMaterialPath = material.Path ?? "";
+            settings.SkyboxMaterialPath = _skyboxMaterialPath;
+        }
+        if (_skyboxMaterial is not null) {
+            ImGui.SameLine();
+            if (ImGui.Button("Clear##SkyboxMaterial")) {
+                _skyboxMaterial = null;
+                _skyboxMaterialPath = "";
+                settings.SkyboxMaterialPath = "";
+            }
+        }
+
+        ImGui.TextDisabled("Fullscreen sky material; empty keeps the texture/HDR sky (it still lights the scene).");
+    }
+
+    /// <summary>
+    /// Post-processing section: a master switch, then a plain list of every toggleable effect
+    /// and its knobs. The selection outline is not listed — it is an overlay (see Gizmos), not
+    /// an effect, and stays visible with post-processing off.
     /// </summary>
     private static void DrawPostProcessSettings () {
         Engine.Graphics.PostProcessStack pp = Engine.Graphics.Renderer.Instance.PostProcess;
+        Engine.Graphics.RenderSettings settings = Engine.Graphics.Renderer.Instance.Settings;
 
         ImGui.TextDisabled("Post processing");
         ImGui.Separator();
@@ -58,23 +105,46 @@ public class GraphicsTab : IEditorTab {
         ImGui.SameLine();
         ImGui.TextDisabled($"toggle key: {InputKeyName(Engine.Input.Inputs.PPToggle)}");
 
-        int active = 0;
-        for (int i = 0; i < pp.Effects.Count; i++)
-            if (pp.Effects[i].Enabled) active++;
+        ImGui.BeginDisabled(!enabled);
 
-        ImGui.SameLine();
-        if (ImGui.Button($"Effects ({active}/{pp.Effects.Count})"))
-            ImGui.OpenPopup("pp_effect_menu");
-
-        if (ImGui.BeginPopup("pp_effect_menu")) {
-            for (int i = 0; i < pp.Effects.Count; i++) {
-                Engine.Graphics.PostProcessPass pass = pp.Effects[i];
-                bool on = pass.Enabled;
-                if (ImGui.MenuItem(EffectName(pass), null, on)) pass.Enabled = !on;
+        /// Raw list: one checkbox per effect. FXAA lives in the pass list, but its persisted
+        /// switch is the render setting, so the checkbox edits that (the renderer copies it
+        /// into the pass every frame).
+        for (int i = 0; i < pp.Effects.Count; i++) {
+            Engine.Graphics.PostProcessPass pass = pp.Effects[i];
+            if (IsFxaa(pass)) {
+                bool fxaa = settings.FXAA;
+                if (ImGui.Checkbox("FXAA", ref fxaa)) settings.FXAA = fxaa;
+                continue;
             }
-            ImGui.EndPopup();
+            bool on = pass.Enabled;
+            if (ImGui.Checkbox(EffectName(pass), ref on)) pass.Enabled = on;
         }
+
+        /// Bloom is not a chain pass — the tonemap adds its result back in — but it is listed
+        /// here like one, with its own knobs instead of hiding inside the render-settings dump.
+        bool bloom = settings.Bloom;
+        if (ImGui.Checkbox("Bloom", ref bloom)) settings.Bloom = bloom;
+        if (bloom) {
+            EditorUI.DrawVar("Threshold", ref settings.BloomThreshold, Ranges.BloomThreshold);
+            EditorUI.DrawVar("Soft knee", ref settings.BloomKnee, Ranges.BloomKnee);
+            EditorUI.DrawVar("Intensity", ref settings.BloomIntensity, Ranges.BloomIntensity);
+            EditorUI.DrawVar("Radius", ref settings.BloomRadius, Ranges.BloomRadius);
+        }
+
+        ImGui.EndDisabled();
     }
+
+    /// <summary>Per-field ranges for the bloom knobs (applied when drawn as plain vars).</summary>
+    private static class Ranges {
+        public static readonly Attribute[] BloomThreshold = { new Engine.Range(0f, 5f), new Engine.ChangeStep(0.05f) };
+        public static readonly Attribute[] BloomKnee = { new Engine.Range(0f, 1f), new Engine.ChangeStep(0.05f) };
+        public static readonly Attribute[] BloomIntensity = { new Engine.Range(0f, 3f), new Engine.ChangeStep(0.05f) };
+        public static readonly Attribute[] BloomRadius = { new Engine.Range(0.5f, 4f), new Engine.ChangeStep(0.1f) };
+    }
+
+    private static bool IsFxaa (Engine.Graphics.PostProcessPass pass)
+        => string.Equals(pass.Material?.Name, "Fxaa", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Friendly menu label from the pass material's shader name.</summary>
     private static string EffectName (Engine.Graphics.PostProcessPass pass) {
@@ -122,11 +192,11 @@ public class GraphicsTab : IEditorTab {
             EditorPreferences.Save();
         }
 
-        ImGui.TextDisabled(Engine.Engine.Instance.IsEditor
-            ? "Max FPS caps gameplay simulation - the editor UI and viewport stay uncapped. 0 = no cap."
-            : "0 runs uncapped.");
+        //ImGui.TextDisabled(Engine.Engine.Instance.IsEditor
+        //    ? "Max FPS caps gameplay simulation - the editor UI and viewport stay uncapped. 0 = no cap."
+        //    : "0 runs uncapped.");
 
-        ImGui.TextDisabled($"Render {Time.FPS} FPS   |   Game {Time.GameFPS} FPS");
+        ImGui.TextDisabled($"Engine {Time.FPS} FPS | Game {Time.GameFPS} FPS");
     }
 
     private static void DrawGizmoSettings () {

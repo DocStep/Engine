@@ -105,6 +105,10 @@ public class RendererEditor : Renderer {
                 PostProcess.BindOutputForOverlay();
             }
         }
+
+        /// Material/shader thumbnails: tiny offscreen sphere renders, a couple per frame.
+        if (AssetSpherePreview.RenderPending())
+            PostProcess.BindOutputForOverlay();
     }
 
     /// <summary>

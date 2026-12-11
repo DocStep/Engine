@@ -258,9 +258,10 @@ public class Renderer {
     /// Runs the full scene pipeline (sky, opaque, AO, transparents, post) into one post-process
     /// stack for one camera. Draws at most <paramref name="itemLimit"/> entries of the render queue.
     /// <paramref name="width"/>/<paramref name="height"/> override the target size (dynamic resolution
-    /// for secondary views); -1 keeps the primary view size.
+    /// for secondary views); -1 keeps the primary view size. <paramref name="drawSky"/> false leaves
+    /// the scene target's transparent clear in place (asset thumbnails show a transparent background).
     /// </summary>
-    protected void RenderView (PostProcessStack stack, Camera camera, int itemLimit, int width = -1, int height = -1) {
+    protected void RenderView (PostProcessStack stack, Camera camera, int itemLimit, int width = -1, int height = -1, bool drawSky = true) {
         Camera = camera;
         viewPostProcess = stack;
         viewItemLimit = itemLimit;
@@ -288,7 +289,7 @@ public class Renderer {
 
         /// Sky last: it only shades pixels the opaque pass left at the far plane
         stage = FrameProfiler.Begin(FrameProfiler.Stage.Sky);
-        Skybox?.Draw();
+        if (drawSky) Skybox?.Draw();
         FrameProfiler.End(FrameProfiler.Stage.Sky, stage);
 
         stage = FrameProfiler.Begin(FrameProfiler.Stage.AO);
@@ -373,8 +374,12 @@ public class Renderer {
         if (!any) return;
 
         viewPostProcess.BindOutputForOverlay();
-        gl.Enable(EnableCap.DepthTest);
-        gl.DepthFunc(DepthFunction.Lequal);
+        /// In direct mode the overlay lands in the window's default framebuffer, whose depth
+        /// buffer was never written this frame (the scene went to the offscreen target), so
+        /// it holds undefined values and could reject every UI draw. Depthless matches the
+        /// raster path, where UI is drawn after all opaque geometry with no scene depth.
+        if (viewPostProcess.PresentDirect) gl.Disable(EnableCap.DepthTest);
+        else { gl.Enable(EnableCap.DepthTest); gl.DepthFunc(DepthFunction.Lequal); }
         gl.DepthMask(false);
         gl.Enable(EnableCap.Blend);
         gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -399,7 +404,7 @@ public class Renderer {
     /// has no scene proxies for the ray tracer. The real queue is restored afterwards, so
     /// this must run between the main view and the next frame.
     /// </summary>
-    public void RenderItemsView (PostProcessStack stack, Camera camera, IReadOnlyList<RenderData> items, int width, int height) {
+    public void RenderItemsView (PostProcessStack stack, Camera camera, IReadOnlyList<RenderData> items, int width, int height, bool drawSky = true) {
         List<RenderData> backup = new(queue.Items);
         RenderMode mode = Settings.Mode;
         Settings.Mode = RenderMode.Raster;
@@ -414,7 +419,7 @@ public class Renderer {
                 queue.Add(items[i]);
                 shadowQueue.Add(items[i]);
             }
-            RenderView(stack, camera, int.MaxValue, width, height);
+            RenderView(stack, camera, int.MaxValue, width, height, drawSky);
         } finally {
             queue.Clear();
             shadowQueue.Clear();
@@ -591,8 +596,24 @@ public class Renderer {
         Shader shader = BindMaterial(first.material);
         shader.SetInt(uShadingMode, first.shading);
 
-        first.mesh.DrawInstanced(new ReadOnlySpan<Matrix4x4>(instanceModelScratch, 0, runLength),
-            first.indexOffset, first.indexCount, first.primitiveType);
+        ReadOnlySpan<Matrix4x4> models = new(instanceModelScratch, 0, runLength);
+
+        /// Double-sided transparent shells (glass spheres) need their back faces drawn
+        /// before the front ones: with one unsorted two-sided draw, the far and near
+        /// hemispheres interleave triangle by triangle, which showed up as moving "slices"
+        /// of the inside depending on the camera angle.
+        if (first.material.Face == RenderFace.Both && first.material.Pass == RenderPass.Transparent
+            && !first.material.DepthWrite) {
+            gl.Enable(EnableCap.CullFace);
+            gl.CullFace(TriangleFace.Front);
+            first.mesh.DrawInstanced(models, first.indexOffset, first.indexCount, first.primitiveType);
+            gl.CullFace(TriangleFace.Back);
+            first.mesh.DrawInstanced(models, first.indexOffset, first.indexCount, first.primitiveType);
+            gl.Disable(EnableCap.CullFace);
+            return;
+        }
+
+        first.mesh.DrawInstanced(models, first.indexOffset, first.indexCount, first.primitiveType);
     }
 
     /// Draws shadowQueue items [startIndex, endIndexExclusive) as one instanced depth-only call
@@ -659,6 +680,12 @@ public class Renderer {
         if (overrideShader is null) material.Apply();
         else material.ApplyTo(overrideShader);
 
+        /// Animated shaders (wind sway, water, clouds) read uTime. It changes every frame, so
+        /// it cannot ride the once-per-view scene uniform upload above; only shaders that
+        /// declare it pay the extra uniform call.
+        if (shader.ActiveUniforms.ContainsKey(uTime))
+            shader.SetFloat(uTime, (float)Time.time);
+
         //int loc = GL.GetUniformLocation(shader._program, uEnvIntensity);
         //GL.GetUniform(shader._program, loc, out float v);
         //Log.log(material.Name, shader.Name, uEnvIntensity, v);
@@ -671,8 +698,17 @@ public class Renderer {
         shader.SetVector3(uViewPos, viewPos);
     }
     public static void SetSceneUniformsSkybox (Shader shader, uint prefilteredHandle, float maxLod) {
-        if (!Constants.renderSkyboxReflection) return;
-        if (prefilteredHandle == 0) return;
+        /// Unit 0 belongs to the sky; always leave *something* bound there. Earlier this
+        /// returned early when reflections were disabled or there was no prefiltered cubemap,
+        /// so a shader that samples uSkybox (water, glass, fog) read whatever texture happened
+        /// to be left on unit 0 — which looked like the scene/skybox being "broken" by water.
+        if (!Constants.renderSkyboxReflection || prefilteredHandle == 0) {
+            GL.ActiveTexture(TextureUnit.Texture0);
+            GL.BindTexture(TextureTarget.Texture2D, Texture.White.Handle);
+            shader.SetInt(Shader.uSkybox, 0);
+            shader.SetFloat(uMaxReflectionLod, 0f);
+            return;
+        }
 
         GL.ActiveTexture(TextureUnit.Texture0);
         GL.BindTexture(TextureTarget.Texture2D, prefilteredHandle);

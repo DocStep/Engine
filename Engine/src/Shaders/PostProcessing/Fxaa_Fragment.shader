@@ -25,7 +25,12 @@ float Luma(vec3 rgb) {
 
 void main () {
     vec2 pos = vUV;
-    vec3 rgbM = texture(uSceneColor, pos).rgb;
+    /// The scene target's alpha is scene coverage: opaque geometry and sky write 1, the
+    /// transparent clear stays 0 (asset thumbnails) and glass leaves partial values where it
+    /// blends over nothing. Color is filtered below, coverage is taken from the center pixel.
+    vec4 centerSample = texture(uSceneColor, pos);
+    vec3 rgbM = centerSample.rgb;
+    float sceneAlpha = centerSample.a;
 
     vec3 rgbN = textureOffset(uSceneColor, pos, ivec2( 0, -1)).rgb;
     vec3 rgbS = textureOffset(uSceneColor, pos, ivec2( 0,  1)).rgb;
@@ -44,7 +49,7 @@ void main () {
 
     /// Early-out: flat area, skip AA entirely.
     if (lumaRange < max(FXAA_EDGE_THRESHOLD_MIN, lumaMax*FXAA_EDGE_THRESHOLD)) {
-        FragColor = vec4(rgbM, 1.0);
+        FragColor = vec4(rgbM, sceneAlpha);
         return;
     }
 
@@ -82,7 +87,7 @@ void main () {
     /// Skip geometric AA, keep only the trimmed subpixel term.
     if (abs(edgeHorz - edgeVert) < FXAA_CORNER_AMBIGUITY*max(edgeHorz, edgeVert)) {
         vec3 rgbCorner = mix(rgbM, (rgbN+rgbS+rgbE+rgbW)*0.25, subpixBlendFinal);
-        FragColor = vec4(rgbCorner, 1.0);
+        FragColor = vec4(rgbCorner, sceneAlpha);
         return;
     }
 
@@ -169,5 +174,5 @@ void main () {
         finalUV.x += finalOffset*stepLength;
     }
 
-    FragColor = vec4(texture(uSceneColor, finalUV).rgb, 1.0);
+    FragColor = vec4(texture(uSceneColor, finalUV).rgb, sceneAlpha);
 }

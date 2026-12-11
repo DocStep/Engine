@@ -1,4 +1,4 @@
-﻿using System.Linq;
+using System.Linq;
 using Newtonsoft.Json;
 
 namespace Engine.Graphics;
@@ -23,6 +23,9 @@ public class Material : IAsset<Material>, IOnLoaded {
         CoerceLoaded();
         RestoreTextures();
         FillDefaults();
+        /// The file name is a material's real identity; the stored Name used to drift from it
+        /// (usually still "Material"), which made asset slots and previews misleading.
+        if (Path is { Length: > 0 } loadedPath) Name = System.IO.Path.GetFileNameWithoutExtension(loadedPath);
     }
 
     private void RestoreTextures () {
@@ -50,8 +53,10 @@ public class Material : IAsset<Material>, IOnLoaded {
     public Material Clone () => new Material(this);
 
     public string Name { get; set; } = nameof(Material);
-    [Readonly] public long Id { get; set; }
-    public string? Path { get; set; }
+    /// <summary>Runtime identity only — never persisted. Every .mat on disk read 0, because
+    /// the value is assigned at runtime and the file name is the real identity.</summary>
+    [JsonIgnore, Hide] public long Id { get; set; }
+    [Hide] public string? Path { get; set; }
 
     [Hide] public Shader shader = null!;
 
@@ -100,6 +105,24 @@ public class Material : IAsset<Material>, IOnLoaded {
     /// Always runs: texture units are global GL state and other passes overwrite them.
     protected virtual void ApplyTextures () {
         foreach (var kv in textures) shader.SetTexture(kv.Key, kv.Value);
+
+        /// Presence flags follow the texture dictionary, so assigning or clearing a slot in
+        /// the inspector flips them without a separate uniform edit. Without this a material
+        /// copied from a file with uNormalMap already bound but uHasNormalMap = 0 sampled
+        /// nothing, and a cleared uTexture kept multiplying by its last bound texture.
+        SyncPresenceFlag(Shader.uTexture, Shader.uHasTexture);
+        SyncPresenceFlag(Shader.uNormalMap, Shader.uHasNormalMap);
+    }
+
+    private void SyncPresenceFlag (string textureName, string flag) {
+        if (!shader.ActiveUniforms.ContainsKey(flag)) return;
+        int present = textures.ContainsKey(textureName) ? 1 : 0;
+        if (uniforms.TryGetValue(flag, out object? current)
+            && current is not Newtonsoft.Json.Linq.JObject
+            && Convert.ToInt32(current) == present) return;
+
+        uniforms[flag] = present;
+        shader.SetInt(flag, present);
     }
 
     /// Per-draw hook for subclasses. Always runs, even when uniforms were skipped.

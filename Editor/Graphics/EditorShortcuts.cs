@@ -77,9 +77,12 @@ public static class EditorShortcuts {
     private static void RegisterDefaults () {
         Entries.Clear();
         Add("Save Scene", "Ctrl+S", () => EditorUI.Instance?.SaveScene(), allowWhileTyping: true);
-        Add("Undo", "Ctrl+Z", () => EditorHistory.Undo(), allowWhileTyping: true);
-        Add("Redo", "Ctrl+Y", () => EditorHistory.Redo(), allowWhileTyping: true);
-        Add("Redo (alternate)", "Ctrl+Shift+Z", () => EditorHistory.Redo(), allowWhileTyping: true);
+        /// Undo/redo stay off while a text field is focused: ImGui's input widgets keep their
+        /// own undo stack, and firing the scene history here would consume Ctrl+Z before the
+        /// text editor (or an inspector field) ever saw it.
+        Add("Undo", "Ctrl+Z", () => EditorHistory.Undo());
+        Add("Redo", "Ctrl+Y", () => EditorHistory.Redo());
+        Add("Redo (alternate)", "Ctrl+Shift+Z", () => EditorHistory.Redo());
         Add("Focus Selected", "F", FocusSelected);
         Add("Follow Selected", "Ctrl+G", () => CameraEditor.Instance?.ToggleFollowSelected());
         Add("Gizmo Move", "1", () => Gizmos._gizmo_Selected.SetGizmoMode(SelectedGizmoMode.Position));

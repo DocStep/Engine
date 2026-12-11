@@ -30,3 +30,13 @@ public enum SelectedScaleGizmoMode {
     Y,
     Z,
 }
+
+/// <summary>
+/// Unity-style tool handle anchoring: Pivot puts the gizmo on the primary object's origin,
+/// Center on the middle of the selection's combined mesh bounds. Z toggles it; F then frames
+/// whichever point is active.
+/// </summary>
+public enum GizmoPivotMode {
+    Pivot,
+    Center,
+}

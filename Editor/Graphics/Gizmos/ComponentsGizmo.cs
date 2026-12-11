@@ -5,7 +5,9 @@ namespace Editor.Graphics;
 
 public static class ComponentsGizmo {
 
-    /// Call once per frame, before the render queue is built
+    /// Call once per frame, before the render queue is built. Component gizmos are an
+    /// inspector for the selected object: drawing every collider in the scene buried it in
+    /// wireframes, so only components on the current selection show up.
     public static void DrawAll (Dictionary<Type, List<Component>> components) {
         if (!Constants.drawGizmos) return;
 
@@ -27,6 +29,7 @@ public static class ComponentsGizmo {
     }
     static void Draw (ColliderComponent collider, Mesh mesh, Vector3 dimensions, Vector3 localOffset = default) {
         if (!collider.Enabled) return;
+        if (!Gizmos._gizmo_Selected.IsSelected(collider.gameObject)) return;
         Renderer.Instance.AddRenderData(new RenderData {
             model = collider.GetGizmoModel(dimensions, localOffset),
             mesh = mesh,

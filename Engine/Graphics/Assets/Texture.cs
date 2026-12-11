@@ -15,7 +15,7 @@ public class Texture : IAsset<Texture> {
 
     public string Name { get; set; } = string.Empty;
     public long Id { get; set; }
-    public string? Path { get; set; }
+    [Hide] public string? Path { get; set; }
 
     public uint Handle { get; private set; }
     public int Width { get; private set; }

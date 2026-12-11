@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Numerics;
 using System.Linq;
 using System.Reflection;
@@ -52,11 +52,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// that tears the ImGui context down, after which serializing the layout crashes.
         Engine.Engine.Instance.de_Closing = SaveIni + Engine.Engine.Instance.de_Closing;
 
-        /// A captured drag cannot survive losing the window: the mouse-up would go to
-        /// another app and the pointer would stay locked in raw mode.
-        Windows.Window.FocusChanged += OnWindowFocusChanged;
         Renderer.Instance.de_Dispose += Dispose;
-
         new CameraEditor();
 
         //Draw();
@@ -181,12 +177,23 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ApplyPendingFont();
         EnsureResizeBackendFlags();
 
-        /// Queued pointer events must be submitted before the ImGui frame starts.
-        UpdateMouseWrapping();
-
         ImGUI.Update((float)Time.unscaledDeltaTime);
+
+        /// The pointer may be resting over another application on top of this window. GLFW
+        /// then sends no mouse events, and the position the backend keeps feeding ImGui is
+        /// stale — the editor would go on highlighting and reacting to whatever sat under
+        /// the pointer last. Moving ImGui's pointer off-screen drops every hover state.
+        if (!WinLib.IsCursorOverWindow(Windows.Window)) {
+            ImGuiIOPtr io = ImGui.GetIO();
+            io.MousePos = new Vector2(-float.MaxValue, -float.MaxValue);
+            for (int button = 0; button < 5; button++) io.MouseDown[button] = false;
+            io.MouseWheel = 0f;
+            io.MouseWheelH = 0f;
+        }
+
         EditorShortcuts.Update();
         ApplyHarnessSelection();
+        ApplyHarnessReveal();
 
         bool wantCapture = ImGui.GetIO().WantCaptureMouse || ImGui.IsAnyItemActive();
         isUIClick = wantCapture && !isSceneUIHovered;
@@ -211,6 +218,19 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         Inputs.isGameplayBlocked = Engine.Engine.Instance.IsEditor
             && (!isGameFocused || Inputs.isMouseVisible);
+
+        /// A press-and-drag may lock the pointer in raw mode so the OS cursor cannot leave
+        /// the window, but once every button is up the pointer must come back — even when
+        /// the release happened over a panel, outside the scene view, or outside the window
+        /// (the up-event then never reaches the scene). Leaving it hidden made a plain
+        /// click-and-move look like the cursor vanished. The game's own lock is exempt: while
+        /// it owns input the pointer stays captured (Escape hands it back).
+        if (!isGameFocused && !Inputs.isMouseVisible && Windows.Input?.Mice is { Count: > 0 } mice) {
+            if (!mice[0].IsButtonPressed(Silk.NET.Input.MouseButton.Left)
+                && !mice[0].IsButtonPressed(Silk.NET.Input.MouseButton.Right)
+                && !mice[0].IsButtonPressed(Silk.NET.Input.MouseButton.Middle))
+                Inputs.MouseShow();
+        }
     }
 
     /// <summary>
@@ -238,140 +258,38 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         GameObject? go = scene.Find(name);
         if (go is null) return;
         Gizmos._gizmo_Selected.UpdateSelected(go, fromSceneClick: true);
+        /// The editor scene view has to be the visible tab: the Game tab renders the game
+        /// camera through its own stack and never draws gizmos, so opening it would hide
+        /// the very selection handle this hook exists to verify.
+        EditorTabs.Open("Scene");
         _harnessSelectDone = true;
     }
 
-    /// <summary>True while a value drag owns the pointer in raw (hidden, locked) mode.</summary>
-    private static bool _dragCaptured;
-    /// <summary>Rect of the widget being dragged, in screen coordinates; the pointer is put
-    /// back over it when the captured drag ends so the hand does not have to move back.</summary>
-    private static Vector2 _dragItemMin, _dragItemMax;
-    /// <summary>A widget recorded its rect during the current capture. Cleared when a capture
-    /// starts, so a drag with no value widget (a window grip, a scrollbar) never restores to
-    /// the previous drag's widget.</summary>
-    private static bool _dragItemRecorded;
-    /// <summary>Where the drag "handle" sits along the recorded item (0 = left, 1 = right),
-    /// for widgets with a knob (sliders). Null for drag fields, whose whole rect is the handle.</summary>
-    private static float? _dragHandleFraction;
-    /// <summary>Set by the slider path while it submits; consumed by RememberDragItemRect.</summary>
-    private static float? _pendingDragHandleFraction;
+    /// <summary>Unattended reveal hook: ENGINE_REVEAL=src/Materials/Bush.mat opens the
+    /// Explorer on that asset, so headless screenshots can check the reveal path.</summary>
+    private static bool _harnessRevealDone;
+    private static void ApplyHarnessReveal () {
+        if (_harnessRevealDone) return;
+        string? path = Environment.GetEnvironmentVariable("ENGINE_REVEAL");
+        if (string.IsNullOrWhiteSpace(path)) {
+            _harnessRevealDone = true;
+            return;
+        }
+        _harnessRevealDone = true;
+        ExplorerTab.RevealAsset(path);
+    }
+
+    /// <summary>Asset file selected in the Explorer. The Inspector shows its editable values
+    /// instead of the scene selection; selecting an object in the scene clears it.</summary>
+    public static string? selectedAssetPath;
+    public static void SelectAsset (string? path) => selectedAssetPath = path;
+
     /// <summary>Snapshot of the popup owner's rect (the toolbar button that opened it).</summary>
     private static Vector2 _popupOwnerMin = new Vector2(-1f);
     private static Vector2 _popupOwnerMax = new Vector2(-1f);
     private static string? _popupOwnerId;
 
-    /// <summary>
-    /// Captures the pointer for the duration of a value drag. ImGui moves a slider by the
-    /// distance between the pointer and where it was pressed, but the OS pointer stops at
-    /// the screen edge, so a long slider could only be dragged across one screen-width.
-    /// While the drag is active the pointer is switched to raw mode: the OS cursor is
-    /// hidden and stays in place, and its reported position keeps accumulating raw motion
-    /// past any edge, so ImGui keeps receiving the virtual pointer and the value follows
-    /// the hand all the way. (Teleporting the pointer to the opposite edge — the previous
-    /// approach — made the value jump: ImGui's backend re-feeds the real position every
-    /// frame, silently overwriting the synthetic virtual one.)
-    /// </summary>
-    private static void UpdateMouseWrapping () {
-        ImGuiIOPtr io = ImGui.GetIO();
 
-        /// ImGui's mouse state lags the window by one frame: this method runs before
-        /// ImGui.NewFrame, so io.MouseDown still reports last frame's button. Sampling the live
-        /// Silk button ends the captured drag on the frame the user actually lets go, instead
-        /// of leaving the hidden pointer in place for one extra frame and making the restore
-        /// jump look asynchronous. The value itself is already final — ImGui applied the last
-        /// drag delta on the previous frame.
-        if (_dragCaptured && Windows.Input is { Mice.Count: > 0 }
-            && !Windows.Input.Mice[0].IsButtonPressed(Silk.NET.Input.MouseButton.Left)) {
-            EndDragCapture();
-            return;
-        }
-
-        /// A genuine value drag: the button went down on an active widget and has since moved
-        /// past ImGui's drag threshold. The threshold matters — with 0f every plain click
-        /// (a combo item, a checkbox, a tab) counted as a drag, so clicking anything hid and
-        /// locked the pointer, and selecting a render mode looked like the app had frozen.
-        /// A press that has not moved yet, a text field and a pointer already owned by the
-        /// scene/game view must all stay visible.
-        bool dragging = Inputs.isMouseVisible
-            && io.MouseDown[0]
-            && ImGui.IsAnyItemActive()
-            && !io.WantTextInput
-            && ImGui.IsMouseDragging(ImGuiMouseButton.Left);
-
-        if (!dragging) {
-            EndDragCapture();
-            return;
-        }
-
-        if (_dragCaptured) return;
-        if (Windows.Input is null || Windows.Input.Mice.Count == 0) return;
-        if (!Windows.Input.Mice[0].Cursor.IsSupported(Silk.NET.Input.CursorMode.Raw)) return;
-
-        Windows.Input.Mice[0].Cursor.CursorMode = Silk.NET.Input.CursorMode.Raw;
-        _dragCaptured = true;
-        _dragItemRecorded = false;
-        _dragHandleFraction = null;
-    }
-
-    /// <summary>Called while a value widget is being submitted, to remember where it is.</summary>
-    private static void RememberDragItemRect () {
-        _dragItemMin = ImGui.GetItemRectMin();
-        _dragItemMax = ImGui.GetItemRectMax();
-        _dragItemRecorded = true;
-        _dragHandleFraction = _pendingDragHandleFraction;
-        _pendingDragHandleFraction = null;
-    }
-
-    /// <summary>
-    /// Restores the visible pointer at the end of a captured drag. Skips the restore when
-    /// something else (the scene view) took the pointer in the meantime and owns its mode.
-    /// </summary>
-    private static void EndDragCapture () {
-        if (!_dragCaptured) return;
-        _dragCaptured = false;
-        if (!Inputs.isMouseVisible) return;
-        if (Windows.Input is null || Windows.Input.Mice.Count == 0) return;
-
-        Silk.NET.Input.IMouse mouse = Windows.Input.Mice[0];
-        mouse.Cursor.CursorMode = Silk.NET.Input.CursorMode.Normal;
-
-        /// The captured drag moved the value while the OS pointer stayed put, so the widget
-        /// and its handle ended up somewhere else. Put the pointer back on the handle instead
-        /// of at the drag start, so the hand is already on it when the drag ends. A drag that
-        /// never touched one of our value widgets (a window resize grip, a scrollbar) records
-        /// no rect — then the pointer simply reappears where the OS left it.
-        ///
-        /// The rect is from the last frame the widget was active, which is the frame before
-        /// the release: ImGui processes the mouse-up after this method has already run, so the
-        /// recorded frame is always slightly older than the frame this restore happens on.
-        /// Checking freshness by frame distance therefore never matched, which is why the
-        /// pointer used to stay at the hidden spot after every drag.
-        if (_dragItemRecorded) {
-            Vector2 size = _dragItemMax - _dragItemMin;
-            Vector2 target = _dragItemMin + size*0.5f;
-
-            if (_dragHandleFraction is float fraction) {
-                /// Slider knobs follow the value, so the center of a long slider is not where
-                /// the knob is. ImGui lays the knob on the track inset by the frame padding:
-                /// keep clear of both ends.
-                ImGuiStylePtr style = ImGui.GetStyle();
-                float padding = MathF.Min(style.FramePadding.X, size.X*0.25f);
-                float grab = MathF.Min(style.GrabMinSize, size.X - padding*2f);
-                if (grab < 0f) grab = 0f;
-                target.X = _dragItemMin.X + padding + grab*0.5f
-                    + (size.X - padding*2f - grab)*Math.Clamp(fraction, 0f, 1f);
-            }
-
-            /// Through WindowInput so the engine's delta tracking does not see the jump.
-            WindowInput.TeleportMouse(target);
-        }
-        _dragItemRecorded = false;
-        _dragHandleFraction = null;
-    }
-
-    private static void OnWindowFocusChanged (bool focused) {
-        if (!focused) EndDragCapture();
-    }
 
     /// <summary>
     /// ImGui requires the backend to claim cursor support for window resizing from edges.
@@ -443,6 +361,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// EditorTabs.Draw docks each tab itself — a single SetNextWindowDockID here
         /// would only reach the first window submitted afterwards.
         EditorTabs.Draw(dockspaceId);
+
+        /// Toasts sit above the docked panels, so they are submitted after them.
+        EditorToast.Draw();
 
         /// ImGui resolves the wanted pointer only after all widgets are submitted.
         ApplyMouseCursor();
@@ -680,7 +601,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     private bool OnClosingRequest () {
         if (_closeConfirmed) return true;
-        if (SceneManager.ActiveScene?.IsDirty != true) return true;
+        if (SceneManager.ActiveScene?.HasUnsavedChanges != true) return true;
 
         _closeConfirmationRequested = true;
         return false;
@@ -688,7 +609,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     private bool OnNavBackRequest () {
         /// Escape never closes the editor on its own, and it only prompts when there are
         /// actually unsaved changes — a freshly loaded scene is clean, so nothing pops up.
-        if (!_closeConfirmed && SceneManager.ActiveScene?.IsDirty == true)
+        if (!_closeConfirmed && SceneManager.ActiveScene?.HasUnsavedChanges == true)
             _closeConfirmationRequested = true;
         return false;
     }
@@ -700,14 +621,20 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
         if (!ImGui.BeginPopupModal("Unsaved Scene Changes", ImGuiWindowFlags.AlwaysAutoResize)) return;
 
-        ImGui.TextWrapped(SceneManager.ActiveScene?.IsDirty == true
+        ImGui.TextWrapped(SceneManager.ActiveScene?.HasUnsavedChanges == true
             ? "The scene has unsaved changes. Save before closing?"
             : "Save the scene before closing?");
         if (_saveError is not null) ImGui.TextWrapped(_saveError);
+
+        /// Dialog keys, like every other editor modal: Escape cancels, Enter confirms the
+        /// safe path (save, then act).
+        bool cancel = ImGui.IsKeyPressed(ImGuiKey.Escape);
+        bool confirm = ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter);
+
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.48f, 0.18f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.16f, 0.62f, 0.24f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.08f, 0.36f, 0.12f, 1f));
-        if (ImGui.Button("Save and Close")) {
+        if (ImGui.Button("Save and Close") || confirm) {
             if (SaveScene()) {
                 _closeConfirmed = true;
                 _closeRequested = true;
@@ -726,7 +653,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
         ImGui.PopStyleColor(3);
         ImGui.SameLine();
-        if (ImGui.Button("Cancel")) {
+        if (ImGui.Button("Cancel") || cancel) {
             _saveError = null;
             ImGui.CloseCurrentPopup();
         }
@@ -737,7 +664,9 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.OpenPopup("Scene Save Error");
         if (!ImGui.BeginPopupModal("Scene Save Error", ImGuiWindowFlags.AlwaysAutoResize)) return;
         ImGui.TextWrapped(_saveError);
-        if (ImGui.Button("OK")) {
+        bool confirm = ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter);
+        bool cancel = ImGui.IsKeyPressed(ImGuiKey.Escape);
+        if (ImGui.Button("OK") || confirm || cancel) {
             _saveError = null;
             ImGui.CloseCurrentPopup();
         }
@@ -755,7 +684,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     public static void RequestSceneChange (Action change) {
         if (change is null) return;
 
-        if (SceneManager.ActiveScene?.IsDirty != true) {
+        if (SceneManager.ActiveScene?.HasUnsavedChanges != true) {
             change();
             return;
         }
@@ -785,10 +714,14 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.TextWrapped("The scene has unsaved changes. Save before switching?");
         if (_saveError is not null) ImGui.TextWrapped(_saveError);
 
+        /// Escape cancels, Enter confirms the safe path (save, then switch).
+        bool cancel = ImGui.IsKeyPressed(ImGuiKey.Escape);
+        bool confirm = ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter);
+
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.48f, 0.18f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.16f, 0.62f, 0.24f, 1f));
         ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.08f, 0.36f, 0.12f, 1f));
-        if (ImGui.Button("Save and Switch")) {
+        if (ImGui.Button("Save and Switch") || confirm) {
             if (SaveScene()) {
                 ImGui.CloseCurrentPopup();
                 RunPendingSceneChange();
@@ -802,7 +735,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             RunPendingSceneChange();
         }
         ImGui.SameLine();
-        if (ImGui.Button("Cancel")) {
+        if (ImGui.Button("Cancel") || cancel) {
             _saveError = null;
             _pendingSceneChange = null;
             ImGui.CloseCurrentPopup();
@@ -811,7 +744,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         ImGui.EndPopup();
     }
 
-    private static bool MaterialValuesChanged (Material material, Dictionary<string, object>? before) {
+    public static bool MaterialValuesChanged (Material material, Dictionary<string, object>? before) {
         if (before is null) return material.uniforms.Count > 0;
         if (material.uniforms.Count != before.Count) return true;
         foreach (KeyValuePair<string, object> kv in material.uniforms)
@@ -819,11 +752,52 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         return false;
     }
 
+    /// <summary>The material whose members the drawer is currently walking, if any.</summary>
+    private static Material? _drawingMaterial;
+
+    /// <summary>
+    /// A collection entry changed. Scene contents become dirty, and when the collection is
+    /// the uniform dictionary of the material being drawn its GPU cache has to be invalidated
+    /// too — Material.Set normally raises Dirty, but the inspector writes the dictionary raw.
+    /// </summary>
+    private static void TouchCollection (object container) {
+        if (_drawingMaterial is not null && ReferenceEquals(container, _drawingMaterial.uniforms))
+            _drawingMaterial.Dirty = true;
+        SceneManager.ActiveScene?.MarkDirty();
+    }
+
+    private static void ApplyListEntry (IList list, int index, object? applied) {
+        if (index < list.Count) list[index] = applied;
+        TouchCollection(list);
+    }
+
+    private static void ApplyDictionaryEntry (IDictionary dict, object key, object? applied) {
+        if (dict.Contains(key)) dict[key] = applied;
+        TouchCollection(dict);
+    }
+
+    /// <summary>
+    /// Records one collection entry edit for undo. List/dictionary entries used to be written
+    /// straight into the container, which is why edits inside lists and the material uniform
+    /// dictionary never appeared in the history.
+    /// </summary>
+    private static void RecordListEntry (IList list, int index, object? previous, object? next) {
+        EditorHistory.Record($"list:{RuntimeHelpers.GetHashCode(list)}:{index}",
+            () => ApplyListEntry(list, index, previous),
+            () => ApplyListEntry(list, index, next));
+    }
+
+    private static void RecordDictionaryEntry (IDictionary dict, object key, object? previous, object? next) {
+        EditorHistory.Record($"dict:{RuntimeHelpers.GetHashCode(dict)}:{key}",
+            () => ApplyDictionaryEntry(dict, key, previous),
+            () => ApplyDictionaryEntry(dict, key, next));
+    }
+
     public bool SaveScene () {
         try {
             SceneManager.Instance.ActiveSceneSave();
             _saveError = null;
-            return SceneManager.ActiveScene?.IsDirty != true;
+            return SceneManager.ActiveScene?.HasUnsavedChanges != true;
         } catch (IOException ex) {
             _saveError = $"Could not save scene: {ex.Message}";
         } catch (UnauthorizedAccessException ex) {
@@ -883,9 +857,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
         ImGui.PushID(component.GetHashCode());
         if (component is not Transform) {
-            bool enabled = component.Enabled;
+            /// The local switch, not the effective one: a disabled GameObject must not make
+            /// every component appear unchecked.
+            bool enabled = component.EnabledLocal;
             if (ImGui.Checkbox("##Enabled", ref enabled))
-                component.Enabled = enabled;
+                component.EnabledLocal = enabled;
             ImGui.SameLine();
         }
         bool open = ImGui.CollapsingHeader(component.Name, ImGuiTreeNodeFlags.DefaultOpen);
@@ -1047,13 +1023,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         if (isAssetReference) {
             drawn = DrawAssetReference(member.Name, value as IAsset, memberType);
             if (value is Material material && ImGui.TreeNodeEx($"Edit {member.Name}##Material", ImGuiTreeNodeFlags.DefaultOpen)) {
+                /// Shader assignment is an asset drop slot rather than the raw field: Shader
+                /// itself is [Hide] (its source path pair is serialization identity), but a
+                /// material's program must be swappable from the Explorer — drag a .shader
+                /// file onto the slot. FillDefaults then picks up the new shader's uniforms.
+                DrawMaterialShaderSlot(material);
+                DrawMaterialTextures(material);
                 /// The inspector edits the uniform dictionary in place; Material.Set is what
                 /// normally raises Dirty, so the renderer kept applying its cached uniforms
-                /// and edits to smoothness/metallic showed no effect. Snapshot the uniforms
-                /// around the drawer and mark the material dirty when one changed.
-                Dictionary<string, object>? uniformsBefore = new(material.uniforms);
-                DrawObject(material);
-                if (MaterialValuesChanged(material, uniformsBefore)) material.Dirty = true;
+                /// and edits to smoothness/metallic showed no effect.
+                DrawMaterialObject(material);
                 ImGui.TreePop();
             }
         } else {
@@ -1124,7 +1103,12 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         return ordered;
     }
 
-    static unsafe object? DrawAssetReference (string label, IAsset? value, Type assetType) {
+    /// <summary>
+    /// Asset slot: name button + drag-drop target. Returns the loaded asset when something was
+    /// dropped in, otherwise null. Public so non-inspector panels (Graphics tab skybox) draw
+    /// asset references exactly like the inspector does.
+    /// </summary>
+    public static unsafe object? DrawAssetReference (string label, IAsset? value, Type assetType) {
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(label);
         ImGui.SameLine();
@@ -1133,7 +1117,15 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         /// slot — show just the name, with the path in the hover tooltip, and clicking the
         /// slot selects the backing file in the Explorer.
         string display = value is null ? "None" : value.Name;
-        ImGui.Button($"{display}##AssetSlot_{label}", new Vector2(-1, 0));
+        /// Leading spaces leave room for the type chip drawn over the button's left edge.
+        ImGui.Button($"     {display}##AssetSlot_{label}", new Vector2(-1, 0));
+        Vector2 slotMin = ImGui.GetItemRectMin();
+        Vector2 slotMax = ImGui.GetItemRectMax();
+        if (value?.Path is { Length: > 0 } iconPath) {
+            float iconSize = MathF.Min(16f, (slotMax.Y - slotMin.Y) - 4f);
+            Vector2 iconMin = new(slotMin.X + 4f, slotMin.Y + ((slotMax.Y - slotMin.Y) - iconSize)*0.5f);
+            AssetIcons.Draw(iconMin, iconMin + new Vector2(iconSize, iconSize), iconPath);
+        }
         if (value?.Path is { Length: > 0 } hoverPath && ImGui.IsItemHovered())
             ImGui.SetTooltip(hoverPath);
 
@@ -1145,10 +1137,23 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         object? result = null;
         if (payload.NativePtr != null && payload.DataSize > 1) {
             string? path = Marshal.PtrToStringUTF8(payload.Data, (int)payload.DataSize - 1);
-            if (!string.IsNullOrEmpty(path) && Assets.SupportsAssetPath(assetType, path)) {
-                var method = typeof(Assets).GetMethods(BindingFlags.Public | BindingFlags.Static)
-                    .Single(m => m.Name == nameof(Assets.Load) && m.IsGenericMethodDefinition);
-                result = method.MakeGenericMethod(assetType).Invoke(null, [path]);
+            if (!string.IsNullOrEmpty(path)) {
+                /// A failed load must not take the editor down mid-drag: report it in the
+                /// corner and leave the slot unchanged.
+                try {
+                    if (!Assets.SupportsAssetPath(assetType, path)) {
+                        EditorToast.ShowWarning($"{Path.GetFileName(path)} can't be used as {assetType.Name}.");
+                    } else {
+                        var method = typeof(Assets).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                            .Single(m => m.Name == nameof(Assets.Load) && m.IsGenericMethodDefinition);
+                        result = method.MakeGenericMethod(assetType).Invoke(null, [path]);
+                    }
+                } catch (Exception exception) {
+                    Exception? cause = exception is TargetInvocationException { InnerException: not null } invocation
+                        ? invocation.InnerException : exception;
+                    Log.log($"Could not load '{path}' as {assetType.Name}: {cause.Message}", LogType.warning);
+                    EditorToast.ShowWarning($"{Path.GetFileName(path)} could not be loaded as {assetType.Name}.");
+                }
             }
         }
         ImGui.EndDragDropTarget();
@@ -1157,6 +1162,185 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
 
     public static object? DrawMember (MemberInfo member, object? value, IEnumerable<Attribute>? attributes = null) {
         return DrawLabel(member.Name, value, attributes);
+    }
+
+    private static string _newShaderDefineName = string.Empty;
+    private static string _newShaderDefineValue = string.Empty;
+
+    /// <summary>Texture names the engine binds per view; they are not per-material slots.</summary>
+    private static bool IsEngineTextureUniform (string name) => name is
+        Engine.Graphics.Shader.uSkybox or Engine.Graphics.Shader.uEnvMap or Engine.Graphics.Shader.uScene or Engine.Graphics.Shader.uDepth
+        or Engine.Graphics.Shader.uSunShadow or Engine.Graphics.Shader.uPointShadowMap;
+
+    private static bool IsSamplerType (Silk.NET.OpenGL.UniformType type) =>
+        type.ToString().StartsWith("Sampler", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Texture slots for every sampler the material's shader declares. The raw textures
+    /// dictionary only lists textures already assigned, so an empty material (the skybox
+    /// material is the usual example) offered no way to apply one. Each slot accepts a
+    /// drag from the Explorer; right-click clears it.
+    /// </summary>
+    public static void DrawMaterialTextures (Material material) {
+        if (material.shader is null) return;
+
+        List<string> slots = new();
+        foreach (UniformInfo info in material.shader.ActiveUniforms.Values)
+            if (IsSamplerType(info.Type) && !IsEngineTextureUniform(info.Name))
+                slots.Add(info.Name);
+        if (slots.Count == 0) return;
+
+        if (!ImGui.TreeNodeEx("Textures", ImGuiTreeNodeFlags.DefaultOpen)) return;
+
+        foreach (string name in slots) {
+            material.textures.TryGetValue(name, out Engine.Graphics.Texture? current);
+            object? picked = DrawAssetReference(name, current, typeof(Engine.Graphics.Texture));
+            if (picked is Engine.Graphics.Texture dropped) {
+                material.textures[name] = dropped;
+                material.Dirty = true;
+                SceneManager.ActiveScene?.MarkDirty();
+            }
+            if (current is not null && ImGui.BeginPopupContextItem($"##ClearTexture_{name}")) {
+                if (ImGui.MenuItem("Clear texture")) {
+                    material.textures.Remove(name);
+                    material.Dirty = true;
+                    SceneManager.ActiveScene?.MarkDirty();
+                }
+                ImGui.EndPopup();
+            }
+        }
+
+        ImGui.TreePop();
+    }
+
+    /// <summary>
+    /// Draws a material's members with the uniform-dictionary bookkeeping the inspector
+    /// needs: values edited in the raw dictionary bypass Material.Set, so the snapshot marks
+    /// the material Dirty and the renderer re-uploads on the next frame.
+    /// </summary>
+    public static void DrawMaterialObject (Material material) {
+        Dictionary<string, object>? before = material.uniforms.Count > 0
+            ? new Dictionary<string, object>(material.uniforms) : null;
+        Material? previousDrawingMaterial = _drawingMaterial;
+        _drawingMaterial = material;
+        try {
+            DrawObject(material);
+        } finally {
+            _drawingMaterial = previousDrawingMaterial;
+        }
+        if (MaterialValuesChanged(material, before)) material.Dirty = true;
+    }
+
+    /// <summary>
+    /// Shader slot + compile-time defines for a material's program. The shader field itself
+    /// is [Hide] (source paths are serialization identity), but materials need to be able to
+    /// swap programs from the Explorer, and defines are the engine's GLSL modularity hook —
+    /// editing one recompiles the program and bumps its Generation, so the material repicks
+    /// its uniforms on the next Apply.
+    /// </summary>
+    public static void DrawMaterialShaderSlot (Material material) {
+        object? picked = DrawAssetReference("Shader", material.shader, typeof(Engine.Graphics.Shader));
+        if (picked is Engine.Graphics.Shader pickedShader && !ReferenceEquals(pickedShader, material.shader)) {
+            Engine.Graphics.Shader previousShader = material.shader;
+            Dictionary<string, object> previousUniforms = new(material.uniforms);
+            ApplyMaterialShader(material, pickedShader);
+            /// Swapping the program also reseeds the uniform dictionary, so both the shader
+            /// and the uniforms before/after are captured to make the swap undoable.
+            Dictionary<string, object> nextUniforms = new(material.uniforms);
+            EditorHistory.Record($"material-shader:{RuntimeHelpers.GetHashCode(material)}",
+                () => RestoreMaterialShader(material, previousShader, previousUniforms),
+                () => RestoreMaterialShader(material, pickedShader, nextUniforms));
+        }
+
+        Engine.Graphics.Shader shader = material.shader;
+        if (shader is null) return;
+
+        if (!ImGui.TreeNodeEx("Shader defines", ImGuiTreeNodeFlags.DefaultOpen)) return;
+
+        bool changed = false;
+        foreach (string name in shader.Defines.Keys.ToArray()) {
+            ImGui.PushID("define_" + name);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(name);
+            ImGui.SameLine(MathF.Max(140f, ImGui.GetContentRegionAvail().X*0.35f));
+            ImGui.SetNextItemWidth(-70f);
+            string value = shader.Defines[name] ?? string.Empty;
+            if (ImGui.InputText("##value", ref value, 128)) {
+                string previousValue = shader.Defines[name] ?? string.Empty;
+                shader.Defines[name] = value;
+                RecordShaderDefine(shader, material, name, previousValue, value);
+                changed = true;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("x")) {
+                if (shader.Defines.Remove(name, out string? removedValue))
+                    RecordShaderDefine(shader, material, name, removedValue, null);
+                changed = true;
+            }
+            ImGui.PopID();
+        }
+
+        ImGui.SetNextItemWidth(MathF.Max(90f, ImGui.GetContentRegionAvail().X*0.35f));
+        ImGui.InputTextWithHint("##newDefineName", "NAME", ref _newShaderDefineName, 64);
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(-64f);
+        ImGui.InputTextWithHint("##newDefineValue", "value", ref _newShaderDefineValue, 64);
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Add") && !string.IsNullOrWhiteSpace(_newShaderDefineName)) {
+            string defineName = _newShaderDefineName.Trim();
+            string defineValue = _newShaderDefineValue.Trim();
+            shader.Defines[defineName] = defineValue;
+            RecordShaderDefine(shader, material, defineName, null, defineValue);
+            _newShaderDefineName = string.Empty;
+            _newShaderDefineValue = string.Empty;
+            changed = true;
+        }
+
+        if (changed) {
+            RecompileMaterialShader(shader);
+            material.Dirty = true;
+            SceneManager.ActiveScene?.MarkDirty();
+        }
+        ImGui.TreePop();
+    }
+
+    private static void ApplyMaterialShader (Material material, Engine.Graphics.Shader shader) {
+        material.shader = shader;
+        material.FillDefaults();
+        material.Dirty = true;
+        SceneManager.ActiveScene?.MarkDirty();
+    }
+
+    private static void RestoreMaterialShader (Material material, Engine.Graphics.Shader shader,
+        Dictionary<string, object> uniforms) {
+        material.shader = shader;
+        material.uniforms.Clear();
+        foreach (KeyValuePair<string, object> uniform in uniforms) material.uniforms[uniform.Key] = uniform.Value;
+        material.Dirty = true;
+        SceneManager.ActiveScene?.MarkDirty();
+    }
+
+    /// <summary>Recompiles a shader after its defines changed, logging instead of throwing.</summary>
+    private static void RecompileMaterialShader (Engine.Graphics.Shader shader) {
+        try {
+            shader.Recompile();
+            Log.log($"Shader '{shader.Name}': recompiled with {shader.Defines.Count} define(s)");
+        } catch (Exception exception) {
+            Log.log($"Shader '{shader.Name}' failed to recompile: {exception.Message}", LogType.error);
+        }
+    }
+
+    private static void RecordShaderDefine (Engine.Graphics.Shader shader, Material material,
+        string name, string? previous, string? next) {
+        void Apply (string? value) {
+            if (value is null) shader.Defines.Remove(name);
+            else shader.Defines[name] = value;
+            RecompileMaterialShader(shader);
+            material.Dirty = true;
+            SceneManager.ActiveScene?.MarkDirty();
+        }
+        EditorHistory.Record($"shader-define:{RuntimeHelpers.GetHashCode(shader)}:{name}",
+            () => Apply(previous), () => Apply(next));
     }
 
     public static void DrawVar<T> (string label, ref T value, IEnumerable<Attribute>? attributes = null) {
@@ -1202,10 +1386,6 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         if (isRow) {
             InvertedOrder(ref label);
         }
-
-        /// A fraction only belongs to the slider that just submitted it; clearing it here
-        /// keeps it from leaking onto the next widget drawn this frame.
-        _pendingDragHandleFraction = null;
 
         object? result = null;
         switch (value) {
@@ -1279,33 +1459,50 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                     for (int i = 0; i < list.Count; i++) {
                         object? entryValue = list[i];
                         object? drawn = DrawLabel($"{entryValue?.GetType().Name}[{i}]", entryValue, attributes);
-                        if (drawn is not null) list[i] = drawn;
+                        if (drawn is null || Equals(drawn, entryValue)) continue;
+                        list[i] = drawn;
+                        TouchCollection(list);
+                        RecordListEntry(list, i, entryValue, drawn);
                     }
                 } else {
                     if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen, label)) {
                         for (int i = 0; i < list.Count; i++) {
                             object? entryValue = list[i];
                             object? drawn = DrawLabel($"{entryValue?.GetType().Name}[{i}]", entryValue, attributes);
-                            if (drawn is not null) list[i] = drawn;
+                            if (drawn is null || Equals(drawn, entryValue)) continue;
+                            list[i] = drawn;
+                            TouchCollection(list);
+                            RecordListEntry(list, i, entryValue, drawn);
                         }
                         ImGui.TreePop();
                     }
                 }
                 break;
             case IDictionary dict:
+                /// Material textures are drawn as per-sampler slots by DrawMaterialTextures;
+                /// the raw dictionary row would only duplicate them.
+                if (_drawingMaterial is not null && ReferenceEquals(dict, _drawingMaterial.textures)) break;
                 attributes = attributes?.Where(x => x.GetType() != typeof(InspectorName));
                 if (isRaw) {
                     foreach (object key in dict.Keys) {
                         object? entryValue = dict[key];
                         object? drawn = DrawLabel(key.ToString()!, entryValue, attributes);
-                        if (drawn is not null) dict[key] = drawn;
+                        if (drawn is null || Equals(drawn, entryValue)) continue;
+                        dict[key] = drawn;
+                        TouchCollection(dict);
+                        RecordDictionaryEntry(dict, key, entryValue, drawn);
                     }
                 } else {
                     if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen, label)) {
-                        foreach (object key in dict.Keys) {
+                        /// Iterate a snapshot: the entry widgets never add or remove keys,
+                        /// but a dictionary edited by script during the draw would throw.
+                        foreach (object key in dict.Keys.Cast<object>().ToArray()) {
                             object? entryValue = dict[key];
                             object? drawn = DrawLabel(key.ToString()!, entryValue, attributes);
-                            if (drawn is not null) dict[key] = drawn;
+                            if (drawn is null || Equals(drawn, entryValue)) continue;
+                            dict[key] = drawn;
+                            TouchCollection(dict);
+                            RecordDictionaryEntry(dict, key, entryValue, drawn);
                         }
                         ImGui.TreePop();
                     }
@@ -1352,14 +1549,11 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
             case Material mat:
                 if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen, label)) {
+                    DrawMaterialShaderSlot(mat);
+                    DrawMaterialTextures(mat);
                     /// The drawer writes uniform dictionary values directly (through the
                     /// raw Dictionary branch), bypassing Material.Set and its Dirty flag.
-                    /// Snapshot around the draw and flag the material when anything moved,
-                    /// otherwise Material.Apply's cache keeps the old GPU values.
-                    Dictionary<string, object>? before = mat.uniforms.Count > 0
-                        ? new Dictionary<string, object>(mat.uniforms) : null;
-                    DrawObject(mat);
-                    if (MaterialValuesChanged(mat, before)) mat.Dirty = true;
+                    DrawMaterialObject(mat);
                     ImGui.TreePop();
                 }
                 break;
@@ -1428,10 +1622,6 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
         }
 
-        /// A value widget being dragged: remember where it sits so the captured pointer can
-        /// be put back over it when the drag ends (see EndDragCapture).
-        if (ImGui.IsItemActive()) RememberDragItemRect();
-
         if (isReadonly) ImGui.EndDisabled();
 
         return result;
@@ -1467,9 +1657,6 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         }
 
         bool changed = ImGui.SliderFloat(label, ref value, min, max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
-        /// The knob sits where the value does; remember it so the captured pointer is put
-        /// back on the knob (not the track center) when the drag ends.
-        _pendingDragHandleFraction = max > min ? (value - min)/(max - min) : null;
         if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left)) {
             _sliderEditLabel = label;
             _sliderEditValue = value;
@@ -1729,9 +1916,6 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
     public void Dispose () {
         if (_isClosing) return;
         _isClosing = true;
-
-        /// Never leave the OS pointer locked if the app closes mid-drag.
-        EndDragCapture();
         ImGUI.Dispose();
     }
 

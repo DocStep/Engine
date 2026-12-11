@@ -468,10 +468,14 @@ public class PostProcessStack : IDisposable {
         Renderer.GL.ClearBuffer(GLEnum.Color, 1, new float[] { 0f, 0f, 0f, 0f });
     }
 
-    /// Bind the output FBO so gizmos/text/debug draws land inside the scene texture, not the window
+    /// Bind the output FBO so gizmos/text/debug draws land inside the scene texture, not the window.
+    /// In direct mode the scene already tonemapped into the backbuffer and _outputFbo holds a stale
+    /// frame that is never presented, so overlays must go straight to the window or they vanish
+    /// (this is what made UI text disappear in packaged ray-traced builds).
     public void BindOutputForOverlay () {
-        Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, _outputFbo);
-        SetDrawBuffer(_outputFbo);
+        uint target = PresentDirect ? 0u : _outputFbo;
+        Renderer.GL.BindFramebuffer(FramebufferTarget.Framebuffer, target);
+        SetDrawBuffer(target);
         Renderer.GL.Viewport(0, 0, (uint)_width, (uint)_height);
 
         // Restore depth testing so overlays (gizmos, text) can depth-test against the scene

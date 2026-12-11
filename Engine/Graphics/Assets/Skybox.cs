@@ -30,6 +30,14 @@ public class Skybox : IDisposable {
 
     public Material? material = null;
 
+    /// <summary>
+    /// Fullscreen sky material (procedural or cloud skybox assets). When set through
+    /// <see cref="RenderSettings.SkyboxMaterialPath"/>, it is drawn instead of the equirect/HDR
+    /// sky; the texture still supplies reflections and ambient lighting.
+    /// </summary>
+    [Hide] public Material? CustomMaterial = null;
+    private string _customMaterialPath = "";
+
     [Hide, Newtonsoft.Json.JsonIgnore] public uint skyLdrHandle;
 
     /// Sets an LDR equirect texture (png/jpg) as the display sky. Lighting still comes from the HDR.
@@ -96,6 +104,10 @@ public class Skybox : IDisposable {
 
     public void Draw () {
         if (!Constants.renderSkybox) return;
+
+        SyncCustomMaterial();
+        if (CustomMaterial is not null) { DrawCustom(); return; }
+
         if (HdrTexture is null && Texture is null) return;
 
         /// fall back if the chosen source doesn't exist
@@ -139,6 +151,128 @@ public class Skybox : IDisposable {
         gl.CullFace(TriangleFace.Back);
         gl.DepthMask(true);
         gl.DepthFunc(DepthFunction.Less);
+    }
+
+    /// <summary>
+    /// Scene sun → custom sky material. A sky shader that declares uSunDirection (towards the
+    /// sun), uSunColor and uSunIntensity gets the first enabled sun, so the disc on screen,
+    /// the cloud lighting and the shadows all agree. Scaled up: sky values are HDR and the
+    /// scene sun intensity is ~1, the disc wants to bloom well above the sky gradient.
+    /// </summary>
+    private static void FeedSun (Shader shader) {
+        SunLight? sun = null;
+        foreach (SunLight candidate in Lighting.SunLights) {
+            if (!candidate.Enabled) continue;
+            sun = candidate;
+            break;
+        }
+        if (sun is null) {
+            /// No active sun: park the disc at zero instead of leaving the shader's default
+            /// (or the last sun's) intensity, which drew a sun that the scene does not have.
+            if (shader.ActiveUniforms.ContainsKey("uSunIntensity")) shader.SetFloat("uSunIntensity", 0f);
+            return;
+        }
+
+        /// SunLights store the direction the light travels; the sky needs the direction to it.
+        Vector3 toSun = -Mathf.QuaternionToDirection(sun.Rotation);
+        toSun = 0.0001f < toSun.LengthSquared() ? Vector3.Normalize(toSun) : Vector3.UnitY;
+
+        const float intensityScale = 12f;
+        if (shader.ActiveUniforms.ContainsKey("uSunDirection")) shader.SetVector3("uSunDirection", toSun);
+        if (shader.ActiveUniforms.ContainsKey("uSunColor")) shader.SetVector3("uSunColor", sun.Color);
+        if (shader.ActiveUniforms.ContainsKey("uSunIntensity")) shader.SetFloat("uSunIntensity", sun.Intensity*intensityScale);
+    }
+
+    /// <summary>
+    /// Keeps <see cref="CustomMaterial"/> in sync with the Graphics tab's skybox material
+    /// setting. Loading is cached on the path, so this costs one string compare per frame.
+    /// </summary>
+    private void SyncCustomMaterial () {
+        string path = Renderer.Instance?.Settings?.SkyboxMaterialPath ?? "";
+        if (string.Equals(path, _customMaterialPath, StringComparison.OrdinalIgnoreCase)) return;
+        _customMaterialPath = path;
+        CustomMaterial = null;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try {
+            CustomMaterial = Assets.Load<Material>(path);
+        } catch (Exception e) {
+            Log.log($"Skybox material '{path}' failed to load: {e.Message}", LogType.warning);
+        }
+    }
+
+    /// <summary>
+    /// Draws a custom fullscreen sky material. The sky shaders sample the world direction from
+    /// the screen position, so they need the inverse view/projection (same contract as the
+    /// built-in skybox material's ApplyCustom), plus uTime for animated skies.
+    /// </summary>
+    private void DrawCustom () {
+        Material skyMaterial = CustomMaterial!;
+        Shader shader = skyMaterial.shader;
+        Gfx gl = Renderer.GL;
+
+        gl.Enable(EnableCap.CullFace);
+        gl.CullFace(TriangleFace.Front);
+        gl.DepthMask(false);
+        gl.DepthFunc(DepthFunction.Lequal);
+
+        Matrix4x4 view = Renderer.Instance.m4x4_View;
+        Matrix4x4 projection = Renderer.Instance.m4x4_Projection;
+        Matrix4x4.Invert(view, out view);
+        Matrix4x4.Invert(projection, out projection);
+
+        shader.Use();
+        shader.SetMatrix4x4(Shader.uView, view);
+        shader.SetMatrix4x4(Shader.uProjection, projection);
+        if (shader.ActiveUniforms.ContainsKey(Shader.uTime))
+            shader.SetFloat(Shader.uTime, (float)Time.time);
+
+        /// The stock Skybox.mat paints the equirect sky it is handed (uTexture). The built-in
+        /// path binds that source on unit 0; without the same binding here the sampler reads
+        /// whatever texture happened to be left there and the sky goes white/garbage. A custom
+        /// material that supplies its own uTexture keeps its own binding.
+        if (shader.ActiveUniforms.ContainsKey(Shader.uTexture) && !skyMaterial.textures.ContainsKey(Shader.uTexture))
+            BindDisplaySky();
+
+        skyMaterial.Apply();
+        /// Custom sky shaders are unlit, so nothing else hands them the scene sun; without
+        /// this the painted sun disc never moves when the light rotates.
+        FeedSun(shader);
+
+        gl.BindVertexArray(_emptyVao);
+        gl.DrawArrays(PrimitiveType.Triangles, 0, 3);
+        Renderer.Instance.Stats.DrawCalls++;
+
+        gl.CullFace(TriangleFace.Back);
+        gl.DepthMask(true);
+        gl.DepthFunc(DepthFunction.Less);
+    }
+
+
+    /// <summary>
+    /// Binds the display sky (equirect texture, baked LDR or HDR) on texture unit 0, applying
+    /// the same fallbacks as <see cref="Draw"/>. Returns false when no display source exists.
+    /// </summary>
+    private bool BindDisplaySky () {
+        SkyMode m = mode;
+        if (m is SkyMode.Texture && Texture is null) m = SkyMode.Baked;
+        if (m is SkyMode.Baked && skyLdrHandle == 0) m = SkyMode.Hdr;
+        if (m is SkyMode.Hdr && HdrTexture is null) m = SkyMode.Texture;
+
+        if (m is SkyMode.Texture && Texture is not null) {
+            Texture.Bind(TextureUnit.Texture0);
+            return true;
+        }
+        if (m is SkyMode.Baked && skyLdrHandle != 0) {
+            Gfx gl = Renderer.GL;
+            gl.ActiveTexture(TextureUnit.Texture0);
+            gl.BindTexture(TextureTarget.Texture2D, skyLdrHandle);
+            return true;
+        }
+        if (m is SkyMode.Hdr && HdrTexture is not null) {
+            HdrTexture.Bind(TextureUnit.Texture0);
+            return true;
+        }
+        return false;
     }
 
 
