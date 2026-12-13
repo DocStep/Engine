@@ -29,6 +29,13 @@ public class HierarchyTab : IEditorTab {
     private static string _search = string.Empty;
     private const int maxSearchResults = 200;
 
+    /// <summary>Anchor for Shift range selection: the row last clicked without Shift.</summary>
+    private GameObject? _selectionAnchor;
+    /// <summary>Rows drawn in the previous frame, in order. Shift ranges follow what is
+    /// actually visible (collapsed branches excluded), like Unity's tree selection.</summary>
+    private readonly List<GameObject> _visibleOrderLast = new();
+    private readonly List<GameObject> _visibleOrderCurrent = new();
+
 
     public void Draw () {
         /// Tighter gutters so the object list isn't padded away from the panel edges.
@@ -66,6 +73,7 @@ public class HierarchyTab : IEditorTab {
             ImGui.Separator();
 
             string query = _search.Trim();
+            _visibleOrderCurrent.Clear();
             if (query.Length == 0) {
                 ImGui.Button("Scene Root", new System.Numerics.Vector2(-1f, 0f));
                 DrawRootDropTarget();
@@ -76,6 +84,8 @@ public class HierarchyTab : IEditorTab {
             } else {
                 DrawSearchResults(scene, query);
             }
+            _visibleOrderLast.Clear();
+            _visibleOrderLast.AddRange(_visibleOrderCurrent);
 
             DrawEmptySpaceDropTarget();
             DrawAddGameObjectContext();
@@ -122,6 +132,7 @@ public class HierarchyTab : IEditorTab {
         int shown = 0;
         foreach (GameObject go in scene.GameObjects) {
             if (go.Name is null || !go.Name.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            _visibleOrderCurrent.Add(go);
 
             ImGui.PushID(go.GetHashCode());
 
@@ -132,7 +143,7 @@ public class HierarchyTab : IEditorTab {
             ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Min(indent, 80f));
 
             if (ImGui.Selectable(go.Name, Gizmos._gizmo_Selected.IsSelected(go)))
-                Gizmos._gizmo_Selected.UpdateSelected(go);
+                HandleRowClick(go);
 
             if (_revealScrollTarget == go) {
                 ImGui.SetScrollHereY(0.35f);
@@ -152,6 +163,47 @@ public class HierarchyTab : IEditorTab {
     /// <summary>Jumps the editor camera to an object, mirroring the camera focus shortcut.</summary>
     private static void FocusOn (GameObject go) {
         CameraEditor.Instance?.FocusAtPoint(go.Transform.Position);
+    }
+
+    /// <summary>Plain click selects, Ctrl toggles one object, Shift extends from the last
+    /// plain click through every row currently visible — Unity-style multi-selection for
+    /// the tree and for search results alike.</summary>
+    private void HandleRowClick (GameObject go) {
+        ImGuiIOPtr io = ImGui.GetIO();
+        if (io.KeyShift && _selectionAnchor is { Destroyed: false } anchor && anchor != go) {
+            SelectRange(anchor, go);
+            return;
+        }
+
+        if (io.KeyCtrl) {
+            Gizmos._gizmo_Selected.ToggleSelected(go);
+            _selectionAnchor = go;
+            return;
+        }
+
+        Gizmos._gizmo_Selected.UpdateSelected(go);
+        _selectionAnchor = go;
+    }
+
+    /// <summary>Selects the anchor..clicked span of the tree. The clicked object becomes the
+    /// primary selection, so the inspector and gizmo follow the row under the mouse.</summary>
+    private void SelectRange (GameObject anchor, GameObject clicked) {
+        int from = _visibleOrderLast.IndexOf(anchor);
+        int to = _visibleOrderLast.IndexOf(clicked);
+        if (from < 0 || to < 0) {
+            /// The anchor scrolled out of view (collapsed parent, changed search): fall back
+            /// to a plain click so shift never silently does nothing.
+            Gizmos._gizmo_Selected.UpdateSelected(clicked);
+            _selectionAnchor = clicked;
+            return;
+        }
+
+        if (to < from) (from, to) = (to, from);
+        List<GameObject> range = new(to - from + 1);
+        for (int i = from; i <= to; i++)
+            if (_visibleOrderLast[i] != clicked) range.Add(_visibleOrderLast[i]);
+        range.Add(clicked);
+        Gizmos._gizmo_Selected.SetSelection(range);
     }
 
     private void ApplyPendingMutations () {        if (_hasMoveRequest && _toMove is not null && _moveReference is not null) {
@@ -187,8 +239,23 @@ public class HierarchyTab : IEditorTab {
         }
 
         if (_toRemove is not null) {
-            if (Gizmos._gizmo_Selected.go_selected == _toRemove) Gizmos._gizmo_Selected.UpdateSelected(null); /// needs a nullable param
-            _toRemove.Destroy(); /// adjust to your API
+            GameObject removed = _toRemove;
+            if (Gizmos._gizmo_Selected.go_selected == removed) Gizmos._gizmo_Selected.UpdateSelected(null); /// needs a nullable param
+            /// Snapshot before destroying so undo can rebuild an identical tree — components
+            /// unregister and dispose on destroy, so the instance itself cannot come back.
+            string? snapshot = SnapshotRoot(removed);
+            Transform? oldParent = removed.Transform.Parent;
+            int oldIndex = IndexInParent(removed, oldParent);
+            removed.Destroy(); /// adjust to your API
+            if (snapshot is not null) {
+                GameObject? restored = null;
+                EditorHistory.Record($"hierarchy-delete:{RuntimeHelpers.GetHashCode(removed)}",
+                    () => {
+                        restored = RestoreRoot(snapshot);
+                        if (restored is not null) PlaceInParent(restored, oldParent, oldIndex);
+                    },
+                    () => { restored?.Destroy(); restored = null; });
+            }
             _toRemove = null;
         }
 
@@ -222,6 +289,7 @@ public class HierarchyTab : IEditorTab {
     }
     private void DrawHierarchyNode (GameObject go) {
         ImGui.PushID(go.GetHashCode());
+        _visibleOrderCurrent.Add(go);
 
         /// Only objects with children get an unfold triangle; a leaf without one used to
         /// show a dead arrow that opened to nothing.
@@ -246,10 +314,8 @@ public class HierarchyTab : IEditorTab {
         Vector2 itemMax = ImGui.GetItemRectMax();
         bool hovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
 
-        if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) {
-            if (ImGui.GetIO().KeyCtrl) Gizmos._gizmo_Selected.ToggleSelected(go);
-            else Gizmos._gizmo_Selected.UpdateSelected(go);
-        }
+        if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen())
+            HandleRowClick(go);
         if (ImGui.BeginDragDropSource()) {
             EditorUI.SetGameObjectDragPayload(go);
             ImGui.TextUnformatted(go.Name);
@@ -323,9 +389,52 @@ public class HierarchyTab : IEditorTab {
             /// A new root lands at the end of the tree, usually below the fold.
             Reveal(root);
             SceneManager.ActiveScene?.MarkDirty();
+            RecordCreation(root);
             return root;
         } catch (Exception ex) {
             Log.log($"Failed to instantiate prefab '{path}': {ex.Message}", LogType.error);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Undo support for object creation and deletion. A destroyed object cannot be reused
+    /// (its components were unregistered and disposed), so the tree is serialized to a temp
+    /// prefab before it is removed and rebuilt with the normal Prefab loader on undo.
+    /// </summary>
+    private static void RecordCreation (GameObject root) {
+        string? snapshot = SnapshotRoot(root);
+        if (snapshot is null) return;
+        GameObject? current = root;
+        EditorHistory.Record($"hierarchy-create:{RuntimeHelpers.GetHashCode(root)}",
+            () => { current?.Destroy(); current = null; },
+            () => { current = RestoreRoot(snapshot); });
+    }
+
+    private static string? SnapshotRoot (GameObject root) {
+        try {
+            string folder = Path.Combine(Path.GetTempPath(), "EngineEditorUndo");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".json");
+            File.WriteAllText(file, Prefab.SerializeObjects(new List<GameObject> { root }));
+            return file;
+        } catch (Exception ex) {
+            Log.log($"Undo snapshot failed for '{root.Name}': {ex.Message}", LogType.warning);
+            return null;
+        }
+    }
+
+    private static GameObject? RestoreRoot (string snapshotPath) {
+        try {
+            List<GameObject> roots = Prefab.LoadObjects(snapshotPath);
+            if (roots.Count == 0) return null;
+            GameObject root = roots[0];
+            Gizmos._gizmo_Selected.UpdateSelected(root);
+            Reveal(root);
+            SceneManager.ActiveScene?.MarkDirty();
+            return root;
+        } catch (Exception ex) {
+            Log.log($"Undo restore failed for '{snapshotPath}': {ex.Message}", LogType.error);
             return null;
         }
     }
@@ -438,7 +547,9 @@ public class HierarchyTab : IEditorTab {
 
     private static void DrawAddGameObjectMenu () {
         if (ImGui.MenuItem("Empty")) {
-            Gizmos._gizmo_Selected.UpdateSelected(new GameObject());
+            GameObject created = new GameObject();
+            Gizmos._gizmo_Selected.UpdateSelected(created);
+            RecordCreation(created);
         }
 
         if (ImGui.BeginMenu("Primitive")) {
@@ -449,6 +560,7 @@ public class HierarchyTab : IEditorTab {
                 if (ImGui.MenuItem(primitive.ToString())) {
                     GameObject go = new GameObject(primitive, Vector3.Zero, Vector3.Zero, Vector3.One, primitive.ToString());
                     Gizmos._gizmo_Selected.UpdateSelected(go);
+                    RecordCreation(go);
                 }
             }
             ImGui.EndMenu();

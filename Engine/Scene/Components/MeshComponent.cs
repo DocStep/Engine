@@ -51,23 +51,9 @@ public class MeshComponent : Component, IUpdateAtFreeze {
             return;
         }
 
-        /// Match scene overrides by material name because FBX submesh ordering can differ from OBJ.
         for (int i = 0; i < Mesh.SubMeshes.Length; i++) {
             Mesh.SubMesh sub = Mesh.SubMeshes[i];
-            Material? overrideMaterial = null;
-            if (Materials is not null) {
-                foreach (Material? candidate in Materials) {
-                    if (candidate?.Name == sub.MaterialName) {
-                        overrideMaterial = candidate;
-                        break;
-                    }
-                }
-            }
-
-            Material mat = overrideMaterial
-                ?? (Mesh.DefaultMaterials is not null && i < Mesh.DefaultMaterials.Length
-                    ? Mesh.DefaultMaterials[i]
-                    : Material);
+            Material mat = ResolveSubMeshMaterial(i, sub) ?? Material;
 
             RenderData renderData = new RenderData() {
                 model = model,
@@ -81,5 +67,38 @@ public class MeshComponent : Component, IUpdateAtFreeze {
             Renderer.Instance.AddRenderData(renderData);
         }
     }
+
+    /// <summary>
+    /// The entry in <see cref="Materials"/> that overrides one submesh — by index when the
+    /// array covers every submesh (what the inspector writes when a material is dragged onto a
+    /// submesh row), otherwise by material name — old scenes assigned just the group they
+    /// wanted to override, and FBX/OBJ submesh ordering is not guaranteed, so the name is the
+    /// only stable key. Null when the scene assigns nothing to this group, whether or not the
+    /// array is long enough: index entries can be null, and the name match still applies then.
+    /// </summary>
+    public Material? ResolveSubMeshOverride (int index, Mesh.SubMesh sub) {
+        if (Materials is null) return null;
+
+        if (Mesh is not null && Materials.Length == Mesh.SubMeshes.Length && index < Materials.Length
+            && Materials[index] is { } byIndex)
+            return byIndex;
+
+        foreach (Material? candidate in Materials) {
+            if (candidate?.Name == sub.MaterialName) return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The material one submesh renders with: its <see cref="Materials"/> override, then the
+    /// model's own .mtl material, then the object-wide <see cref="Material"/> fallback. The
+    /// inspector draws this exact resolution, so its rows never disagree with what renders.
+    /// </summary>
+    public Material? ResolveSubMeshMaterial (int index, Mesh.SubMesh sub) =>
+        ResolveSubMeshOverride(index, sub)
+        ?? (Mesh?.DefaultMaterials is { } defaults && index < defaults.Length
+            ? defaults[index]
+            : null)
+        ?? Material;
 
 }

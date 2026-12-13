@@ -1164,6 +1164,17 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         return DrawLabel(member.Name, value, attributes);
     }
 
+    /// <summary>
+    /// Draws a single field or property by name, with the object walk's set/undo/dirty
+    /// bookkeeping. Custom component drawers use this for the members they leave to the
+    /// generic drawer while hand-drawing the rest. Missing members are skipped rather than
+    /// thrown — a drawer must survive the type changing under it.
+    /// </summary>
+    public static void DrawMember (object target, string memberName) {
+        MemberInfo? member = GetMembersInOrder(target.GetType()).FirstOrDefault(m => m.Name == memberName);
+        if (member is not null) DrawMember(target, member);
+    }
+
     private static string _newShaderDefineName = string.Empty;
     private static string _newShaderDefineValue = string.Empty;
 
@@ -1347,6 +1358,12 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
         object? result = DrawLabel(label, value, attributes);
         if (result is not null) value = (T)result;
     }
+    /// Flags for every [DrawColor] field: show the 0-1 colour-space components as floats.
+    /// ImGui's default is byte-style 0-255 display, which made every editor colour look like
+    /// it lived in a different unit than the shader uniforms it feeds.
+    private const ImGuiColorEditFlags ColorFlags =
+        ImGuiColorEditFlags.DisplayRGB | ImGuiColorEditFlags.Float;
+
     public static object? DrawLabel (string label, object? value, IEnumerable<Attribute>? attributes = null) {
         //label = Utils.NameCapital(label);
         bool isReadonly = false;
@@ -1427,14 +1444,16 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
             case Vector2 v2:
                 if (isColor) {
                     Vector3 rg = new(v2.X, v2.Y, 0);
-                    if (ImGui.ColorEdit3(label, ref rg)) result = new Vector2(rg.X, rg.Y);
+                    /// Colors are 0-1 colour-space values; without the flags ImGui prints
+                    /// them as 0-255 byte values, which reads as a different unit entirely.
+                    if (ImGui.ColorEdit3(label, ref rg, ColorFlags)) result = new Vector2(rg.X, rg.Y);
                 } else {
                     if (ImGui.DragFloat2(label, ref v2, step, 0, 0, "%.2f")) result = v2;
                 }
                 break;
             case Vector3 v3:
                 if (isColor) {
-                    if (ImGui.ColorEdit3(label, ref v3)) result = v3;
+                    if (ImGui.ColorEdit3(label, ref v3, ColorFlags)) result = v3;
                     //if (ImGui.ColorPicker3(label, ref v3)) result = v3;
                 } else {
                     if (ImGui.DragFloat3(label, ref v3, step, 0, 0, "%.2f")) result = v3;
@@ -1442,7 +1461,7 @@ public class EditorUI : Singleton<EditorUI>, IDisposable {
                 break;
             case Vector4 v4:
                 if (isColor) {
-                    if (ImGui.ColorEdit4(label, ref v4)) result = v4;
+                    if (ImGui.ColorEdit4(label, ref v4, ColorFlags)) result = v4;
                     //if (ImGui.ColorPicker4(label, ref v4)) result = v4;
                 } else {
                     if (ImGui.DragFloat4(label, ref v4, step, 0, 0, "%.2f")) result = v4;

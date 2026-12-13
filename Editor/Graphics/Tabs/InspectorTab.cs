@@ -72,6 +72,13 @@ public class InspectorTab : IEditorTab {
         /// Authored graphics assets are best judged on a lit sphere, not by their fields.
         if (asset is Material or Shader) DrawSpherePreview(path);
 
+        /// A font is best judged by the atlas it actually bakes into: glyph grid, packing
+        /// order and padding all at a glance, instead of an opaque "no inspector" note.
+        if (string.Equals(Path.GetExtension(path), ".ttf", StringComparison.OrdinalIgnoreCase)) {
+            DrawFontAtlas(path);
+            ImGui.Separator();
+        }
+
         /// Plain text files (and scenes/prefabs, which have no structured inspector) are
         /// edited right here — a full-height text field in the pane rather than a separate
         /// editor tab.
@@ -267,6 +274,37 @@ public class InspectorTab : IEditorTab {
         ImGui.GetWindowDrawList().AddRect(min, max, ImGui.GetColorU32(ImGuiCol.Border), 4f);
     }
 
+    /// <summary>
+    /// Atlas view for a .ttf asset: bakes the font exactly like the text renderer does and
+    /// draws the resulting sheet — every glyph box, the packing order and the padding are
+    /// visible, which is the useful preview for a font file.
+    /// </summary>
+    private static void DrawFontAtlas (string path) {
+        Engine.Graphics.UI.FontAtlas atlas;
+        try {
+            atlas = Assets.LoadFont(path, 24f);
+        } catch (Exception exception) {
+            ImGui.TextDisabled($"Could not bake the font: {exception.Message}");
+            return;
+        }
+
+        Vector2 cursor = ImGui.GetCursorScreenPos();
+        float size = MathF.Min(ImGui.GetContentRegionAvail().X, 512f);
+        ImGui.Dummy(new Vector2(size, size));
+        ImDrawListPtr draw = ImGui.GetWindowDrawList();
+        Vector2 min = cursor;
+        Vector2 max = cursor + new Vector2(size, size);
+
+        /// The atlas stores white glyphs on transparent; a dark backing panel reads like the
+        /// baked sheet. UVs are the texture's natural orientation — the old v-flip rendered
+        /// the whole atlas upside down.
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0.05f, 0.055f, 0.065f, 1f)), 4f);
+        draw.AddImage((IntPtr)atlas.TextureId, min, max);
+        draw.AddRect(min, max, ImGui.GetColorU32(ImGuiCol.Border), 4f);
+
+        ImGui.TextDisabled($"{atlas.AtlasWidth}×{atlas.AtlasHeight} px  •  {atlas.Chars.Count} glyphs at 24 px");
+    }
+
     private static void DrawGameObject (GameObject selectedGO) {        bool temp_b = selectedGO.Enabled;
         if (ImGui.Checkbox("##" + nameof(selectedGO.Enabled), ref temp_b)) selectedGO.Enabled = temp_b;
         ImGui.SameLine();
@@ -290,9 +328,27 @@ public class InspectorTab : IEditorTab {
         for (int c = 0; c < selectedGO.Components.Count; c++) {
             if (EditorUI.DrawComponent(selectedGO.Components[c])) toRemove = selectedGO.Components[c];
         }
-        if (toRemove is not null) selectedGO.RemoveComponent(toRemove); /// adjust to your API
+        if (toRemove is not null) {
+            int index = selectedGO.Components.IndexOf(toRemove);
+            selectedGO.RemoveComponent(toRemove); /// adjust to your API
+            EditorHistory.Record($"component-remove:{RuntimeHelpers.GetHashCode(selectedGO)}",
+                () => ReattachComponent(selectedGO, toRemove, index),
+                () => selectedGO.RemoveComponent(toRemove));
+        }
 
         DrawAddComponentButton(selectedGO);
+    }
+
+    /// <summary>Re-adds a component removed for undo and restores its position in the list.</summary>
+    private static void ReattachComponent (GameObject go, Component component, int index) {
+        go.AddComponentInternal(component);
+        int at = go.Components.IndexOf(component);
+        if (at < 0) return;
+        int target = Math.Clamp(index, 0, go.Components.Count - 1);
+        if (at == target) return;
+
+        go.Components.RemoveAt(at);
+        go.Components.Insert(target, component);
     }
 
     public static void DrawAddComponentButton (GameObject go) {
@@ -324,7 +380,12 @@ public class InspectorTab : IEditorTab {
                     continue;
 
                 if (ImGui.Selectable(type.Name)) {
-                    go.AddComponent(type); /// adjust to your API
+                    Component added = go.AddComponent(type); /// adjust to your API
+                    int index = go.Components.IndexOf(added);
+                    SceneManager.ActiveScene?.MarkDirty();
+                    EditorHistory.Record($"component-add:{RuntimeHelpers.GetHashCode(go)}",
+                        () => go.RemoveComponent(added),
+                        () => ReattachComponent(go, added, index));
                     ImGui.CloseCurrentPopup();
                 }
             }

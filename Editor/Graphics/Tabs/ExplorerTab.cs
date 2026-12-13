@@ -1,5 +1,6 @@
 ﻿using ImGuiNET;
 
+using System.Diagnostics;
 using System.Linq;
 using Engine.Graphics;
 using StbImageSharp;
@@ -45,6 +46,9 @@ public class ExplorerTab : IEditorTab {
     private static readonly HashSet<string> _forceOpen = new(StringComparer.OrdinalIgnoreCase);
     private static string? _pendingReveal;
     private static bool _scrollToSelection;
+    /// <summary>Scroll the folder tree to the revealed folder once, so a deep reveal cannot
+    /// land on a folder that is open but scrolled out of sight.</summary>
+    private static bool _scrollTreeToSelection;
     /// <summary>Frames of window-focus requests left. One request is not enough: docks only
     /// settle after their first frame, and the node then re-selects whichever tab was
     /// selected before it — so a reveal that raised this tab on frame one was covered again
@@ -70,6 +74,12 @@ public class ExplorerTab : IEditorTab {
 
 
     public void Draw () {
+        /// Raising the tab has to happen before Begin: SetNextWindowFocus selects the tab in
+        /// its dock node, while SetWindowFocus() after Begin only focuses an already visible
+        /// window. A reveal fired from another panel (inspector slot, menu) usually happens
+        /// while a sibling tab is on top; only the next-window form actually switches to it.
+        if (_focusFrames > 0) ImGui.SetNextWindowFocus();
+
         ImGui.Begin("Explorer", EditorTabs.TabWindowFlags);
 
         EditorUI.DrawTabContext(this);
@@ -141,15 +151,16 @@ public class ExplorerTab : IEditorTab {
             DrawFolderNode(Dirs.Scenes, "Project Scenes");
 
         /// Right-clicking the empty part of the tree creates into the selected folder,
-        /// so assets can be made without first switching to the files pane. A search only
-        /// hides the creation entries (its results are not tied to the shown folder); the
-        /// context menu itself still opens.
+        /// so assets can be made without first switching to the files pane. The menu opens
+        /// on every folder — a read-only repository root or an active search only makes the
+        /// creation entries unavailable, it must not swallow the right-click.
         EditorUI.PushPopupStyle();
-        if (!AssetRoots.IsReadOnly(_selectedFolder)
-            && ImGui.BeginPopupContextWindow("##ExplorerTreeCreateContext",
+        if (ImGui.BeginPopupContextWindow("##ExplorerTreeCreateContext",
                 ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems)) {
             EditorUI.AutoClosePopup();
-            if (_search.Length == 0) {
+            if (AssetRoots.IsReadOnly(_selectedFolder)) {
+                if (ImGui.MenuItem("Read-only repository — creation is disabled", "", false, false)) { }
+            } else if (_search.Length == 0) {
                 DrawCreateContext(string.IsNullOrEmpty(_selectedFolder) ? Dirs.AssetsPath : _selectedFolder);
             } else if (ImGui.MenuItem("Create (clear the search first)", "", false, false)) { }
             ImGui.EndPopup();
@@ -157,6 +168,7 @@ public class ExplorerTab : IEditorTab {
         EditorUI.PopPopupStyle();
 
         _forceOpen.Clear();
+        _scrollTreeToSelection = false;
     }
 
     private void DrawFolderNode (string path, string label) {
@@ -165,10 +177,15 @@ public class ExplorerTab : IEditorTab {
         /// Anything with contents can be unfolded — folders holding only files included.
         /// They used to be drawn as leaves, which left half of the tree without a triangle.
         bool hasEntries = HasVisibleEntries(path);
+        bool current = string.Equals(Path.GetFullPath(path), Path.GetFullPath(_selectedFolder), StringComparison.OrdinalIgnoreCase);
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.OpenOnArrow | ImGuiTreeNodeFlags.SpanAvailWidth;
+        /// The files pane always reflected the selection, but the tree row never highlighted —
+        /// after a reveal the folder was open yet invisible as "the one you are looking at".
+        if (current) flags |= ImGuiTreeNodeFlags.Selected;
         if (!hasEntries) flags |= ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen;
 
         bool open = ImGui.TreeNodeEx(label, flags);
+        if (current && _scrollTreeToSelection) ImGui.SetScrollHereY(0.35f);
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen()) SelectFolder(path);
 
         if (!AssetRoots.IsReadOnly(path)) DrawFolderDropTarget(path);
@@ -256,6 +273,21 @@ public class ExplorerTab : IEditorTab {
                 ImGui.EndPopup();
             }
             EditorUI.PopPopupStyle();
+        } else {
+            /// Read-only repository folders still get their right-click menu; only the
+            /// creation entries are unavailable. Swallowing the click here made half the
+            /// tree feel dead.
+            EditorUI.PushPopupStyle();
+            if (ImGui.BeginPopupContextItem("##ExplorerCreateContextReadOnly")) {
+                EditorUI.AutoClosePopup();
+                if (ImGui.MenuItem("Read-only repository — creation is disabled", "", false, false)) { }
+                if (ImGui.MenuItem("Clear Search", "", false, _search.Length > 0)) {
+                    _search = string.Empty;
+                    _searchResultsFor = null;
+                }
+                ImGui.EndPopup();
+            }
+            EditorUI.PopPopupStyle();
         }
 
         ImGui.EndChild();
@@ -311,6 +343,10 @@ public class ExplorerTab : IEditorTab {
             EditorUI.PushPopupStyle();
             if (ImGui.BeginPopupContextItem($"##FileFolderContext_{dir}")) {
                 EditorUI.AutoClosePopup();
+                if (ImGui.MenuItem("Reveal in Explorer")) {
+                    RevealInWindowsExplorer(dir);
+                    ImGui.CloseCurrentPopup();
+                }
                 if (ImGui.MenuItem("Rename")) {
                     QueueRename(dir);
                     ImGui.CloseCurrentPopup();
@@ -467,6 +503,10 @@ public class ExplorerTab : IEditorTab {
                 EditorUI.PushPopupStyle();
                 if (ImGui.BeginPopupContextItem($"##GridFolderContext_{path}")) {
                     EditorUI.AutoClosePopup();
+                    if (ImGui.MenuItem("Reveal in Explorer")) {
+                        RevealInWindowsExplorer(path);
+                        ImGui.CloseCurrentPopup();
+                    }
                     if (AssetRoots.IsReadOnly(path)) {
                         if (ImGui.MenuItem("Rename (read-only)", "", false, false)) { }
                     } else if (ImGui.MenuItem("Rename")) {
@@ -481,6 +521,11 @@ public class ExplorerTab : IEditorTab {
             ImGui.PopID();
             AdvanceCell();
         }
+        /// A partial last row leaves the cursor on that row (the loop ended with SameLine),
+        /// so the pane's empty-space drop zone / context-menu button below the grid was laid
+        /// out beside the last cell instead of under the grid. Right-clicking the blank area
+        /// then hit no item and the menu never opened. Close the row here.
+        if (entries.Count > 0 && index % columns != 0) ImGui.NewLine();
         return true;
     }
 
@@ -565,6 +610,10 @@ public class ExplorerTab : IEditorTab {
                 ImGui.CloseCurrentPopup();
             }
             if (ImGui.MenuItem("Reveal in Explorer")) {
+                RevealInWindowsExplorer(file);
+                ImGui.CloseCurrentPopup();
+            }
+            if (ImGui.MenuItem("Show in Project Explorer")) {
                 RevealFolderOf(file);
                 ImGui.CloseCurrentPopup();
             }
@@ -582,23 +631,40 @@ public class ExplorerTab : IEditorTab {
     }
 
     /// <summary>Jumps the tree/files pane to a file's folder and selects the file.</summary>
-    private static void RevealFolderOf (string file) {
-        string? folder = Path.GetDirectoryName(file);
-        if (folder is null) return;
+    private static void RevealFolderOf (string file) {        if (!File.Exists(file) && !Directory.Exists(file)) return;
+        /// Same path as an external reveal: the pending step expands every ancestor folder
+        /// and scrolls both panes. Duplicating the jump here left the tree folded up, so a
+        /// file revealed from a search result appeared with no context around it.
+        _pendingReveal = Path.GetFullPath(file);
+        _focusFrames = 6;
+    }
 
-        _search = string.Empty;
-        _searchResultsFor = null;
-        SelectFolder(folder);
-        _selectedFile = file;
-        _scrollToSelection = true;
-        FlashReveal(file);
+    /// <summary>Opens the OS file browser with the asset selected. The menu entry used to
+    /// jump the in-editor tree, which is not what "Reveal in Explorer" means to anyone;
+    /// the in-editor jump now lives under "Show in Project Explorer".</summary>
+    private static void RevealInWindowsExplorer (string path) {
+        string full = Path.GetFullPath(path);
+        if (!File.Exists(full) && !Directory.Exists(full)) return;
+        try {
+            using Process? _ = Process.Start(new ProcessStartInfo {
+                FileName = "explorer.exe",
+                /// A folder opens directly; a file gets its folder opened with the file
+                /// highlighted — the explorer.exe /select contract.
+                Arguments = Directory.Exists(full) ? $"\"{full}\"" : $"/select,\"{full}\"",
+                UseShellExecute = true,
+            });
+        } catch (Exception e) {
+            EditorToast.ShowWarning($"Couldn't open Explorer: {e.Message}");
+        }
     }
 
     /// <summary>Tints a file row for a moment so a reveal is visible even when the selection
     /// already sits on it.</summary>
     private static void FlashReveal (string path) {
         _revealFlashPath = Path.GetFullPath(path);
-        _revealFlashUntil = DateTime.UtcNow.AddSeconds(1.6);
+        /// Long enough to survive the tab-switch animation and a glance away; the tint is
+        /// subtle, so a longer flash never reads as a stuck selection.
+        _revealFlashUntil = DateTime.UtcNow.AddSeconds(3.0);
     }
 
     private static bool IsFlashing (string path) {
@@ -746,6 +812,7 @@ public class ExplorerTab : IEditorTab {
         string rootLabel = AssetRoots.IsGameRoot(root) ? "/" : root.Name;
         if (ImGui.Button($"{rootLabel}##ExplorerCrumbRoot", crumbSize))
             SelectFolder(root.Path);
+        DrawCrumbContext("##ExplorerCrumbContextRoot", root.Path);
 
         string relative = GetDisplayPath(_selectedFolder).TrimStart('/');
         if (relative.Contains(":/")) relative = relative[(relative.IndexOf(":/", StringComparison.Ordinal) + 1)..].TrimStart('/');
@@ -753,6 +820,7 @@ public class ExplorerTab : IEditorTab {
         string[] parts = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < parts.Length; i++) {
             path = Path.Combine(path, parts[i]);
+            string segment = path;
 
             ImGui.SameLine(0f, 4f);
             /// The separator uses the same padded button so both sides of it line up.
@@ -761,10 +829,36 @@ public class ExplorerTab : IEditorTab {
 
             /// The current folder is already selected, so its segment is just a label.
             if (i == parts.Length - 1) ImGui.Button($"{parts[i]}##ExplorerCrumbCurrent", crumbSize);
-            else if (ImGui.Button($"{parts[i]}##ExplorerCrumb{i}", crumbSize)) SelectFolder(path);
+            else if (ImGui.Button($"{parts[i]}##ExplorerCrumb{i}", crumbSize)) SelectFolder(segment);
+            DrawCrumbContext($"##ExplorerCrumbContext{i}", segment);
         }
 
         ImGui.PopStyleColor(4);
+    }
+
+    /// <summary>
+    /// Context menu for a breadcrumb segment. The row is made of buttons, and a button
+    /// swallows the right-click, so the pane's empty-space menu never opened here — one of
+    /// the toolbar corners where right-click used to do nothing.
+    /// </summary>
+    private static void DrawCrumbContext (string id, string folder) {
+        if (!Directory.Exists(folder)) return;
+        EditorUI.PushPopupStyle();
+        if (ImGui.BeginPopupContextItem(id)) {
+            EditorUI.AutoClosePopup();
+            if (!string.Equals(_selectedFolder, folder, StringComparison.OrdinalIgnoreCase)
+                && ImGui.MenuItem("Open Folder")) {
+                SelectFolder(folder);
+                ImGui.CloseCurrentPopup();
+            }
+            if (AssetRoots.IsReadOnly(folder)) {
+                if (ImGui.MenuItem("Read-only repository — creation is disabled", "", false, false)) { }
+            } else {
+                DrawCreateContext(folder);
+            }
+            ImGui.EndPopup();
+        }
+        EditorUI.PopPopupStyle();
     }
 
     private static void SelectFolder (string path) {
@@ -798,7 +892,12 @@ public class ExplorerTab : IEditorTab {
             return;
         }
 
-        string fullPath = Dirs.ResolveAssetPath(path);
+        /// Normalise to a full path with platform separators. Asset references carry
+        /// forward slashes ("src/Materials/Bush.mat"); Path.Combine keeps them, so an
+        /// un-normalised reveal path never string-matched the backslash paths that
+        /// Directory.GetFiles returns — the file was selected internally but no row ever
+        /// drew as selected, which looked like the reveal did nothing.
+        string fullPath = Path.GetFullPath(Dirs.ResolveAssetPath(path));
         if (!File.Exists(fullPath) && !Directory.Exists(fullPath)) {
             EditorToast.ShowWarning($"Can't reveal '{path}': the file does not exist.");
             return;
@@ -812,7 +911,7 @@ public class ExplorerTab : IEditorTab {
     private static void ApplyPendingReveal () {
         if (_pendingReveal is null) return;
 
-        string path = _pendingReveal;
+        string path = Path.GetFullPath(_pendingReveal);
         _pendingReveal = null;
 
         if (!File.Exists(path) && !Directory.Exists(path)) return;
@@ -837,6 +936,7 @@ public class ExplorerTab : IEditorTab {
 
         _selectedFile = path;
         _scrollToSelection = true;
+        _scrollTreeToSelection = true;
         FlashReveal(path);
     }
 

@@ -311,12 +311,16 @@ public sealed class CameraEditor : Camera {
 
         /// F frames the selection at whichever anchor the gizmo uses (Z switches Pivot/Center),
         /// so the camera and the handles always agree on the same point — like Unity.
-        if (RawPressedDown(Inputs.CameraFocus) && Gizmos._gizmo_Selected.go_selected is not null)
+        /// Both stay off while Ctrl/Alt is held (Ctrl+Z must stay Undo, not toggle the anchor)
+        /// and while a text field has keyboard focus (typing a Z into a field must not move
+        /// the camera; Ctrl+Z inside the field is the widget's own undo).
+        bool shortcutModifier = EditorShortcuts.SuppressSceneInput || ImGui.GetIO().WantTextInput;
+        if (!shortcutModifier && RawPressedDown(Inputs.CameraFocus) && Gizmos._gizmo_Selected.go_selected is not null)
             FocusAtPoint(Gizmos._gizmo_Selected.GizmoPosition());
 
         /// Z toggles the tool handle anchor: Pivot (the object origin) or Center (the middle
         /// of the selected meshes' bounds). F then focuses that same point.
-        if (RawPressedDown(Inputs.CameraFocusSelection)) Gizmos._gizmo_Selected.TogglePivotMode();
+        if (!shortcutModifier && RawPressedDown(Inputs.CameraFocusSelection)) Gizmos._gizmo_Selected.TogglePivotMode();
 
         /// A camera gesture takes over from an in-progress rectangle instead of committing it.
         if (_selectRectStart is not null && (RawPressed(RMB) || RawPressed(Alt)))

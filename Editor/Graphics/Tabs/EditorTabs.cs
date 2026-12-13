@@ -38,6 +38,10 @@ public static class EditorTabs {
     private static readonly Dictionary<IEditorTab, int> _freshTabs = new();
     private const int freshTabFrames = 3;
 
+    /// <summary>ENGINE_TAB=&lt;name&gt; brings that tab to the front for unattended screenshots.</summary>
+    private static readonly string? HarnessTab = Environment.GetEnvironmentVariable("ENGINE_TAB");
+    private static int _harnessTabFrames;
+
 
     public static void RegisterTabs () {
         IEnumerable<Type> tabTypes = AppDomain.CurrentDomain.GetAssemblies()
@@ -163,6 +167,13 @@ public static class EditorTabs {
                 /// next Begin, so a single call reaches whichever tab happens to draw first
                 /// and every other tab (Game, Prefab...) would open floating.
                 ImGui.SetNextWindowDockID(dockspaceId, ImGuiCond.FirstUseEver);
+                /// Unattended screenshots capture whichever tab a dock node has in front —
+                /// usually the one registered last. ENGINE_TAB=Inspector raises the named tab
+                /// for the first frames so a headless run can photograph the pane it means to.
+                if (HarnessTab == tab.Name && _harnessTabFrames < 30) {
+                    ImGui.SetNextWindowFocus();
+                    _harnessTabFrames++;
+                }
                 tab.Draw();
                 TabWindowFlags = ImGuiWindowFlags.None;
             }

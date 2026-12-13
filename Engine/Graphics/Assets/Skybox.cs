@@ -170,6 +170,7 @@ public class Skybox : IDisposable {
             /// No active sun: park the disc at zero instead of leaving the shader's default
             /// (or the last sun's) intensity, which drew a sun that the scene does not have.
             if (shader.ActiveUniforms.ContainsKey("uSunIntensity")) shader.SetFloat("uSunIntensity", 0f);
+            if (shader.ActiveUniforms.ContainsKey("uDrawSunDisk")) shader.SetFloat("uDrawSunDisk", 0f);
             return;
         }
 
@@ -181,6 +182,8 @@ public class Skybox : IDisposable {
         if (shader.ActiveUniforms.ContainsKey("uSunDirection")) shader.SetVector3("uSunDirection", toSun);
         if (shader.ActiveUniforms.ContainsKey("uSunColor")) shader.SetVector3("uSunColor", sun.Color);
         if (shader.ActiveUniforms.ContainsKey("uSunIntensity")) shader.SetFloat("uSunIntensity", sun.Intensity*intensityScale);
+        /// The Sun light's disc toggle; skies without the uniform simply always draw it.
+        if (shader.ActiveUniforms.ContainsKey("uDrawSunDisk")) shader.SetFloat("uDrawSunDisk", sun.DrawSunDisk ? 1f : 0f);
     }
 
     /// <summary>

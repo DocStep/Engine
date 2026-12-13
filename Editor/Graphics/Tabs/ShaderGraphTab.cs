@@ -8,9 +8,15 @@ namespace Editor.Graphics.Tabs;
 /// <summary>
 /// Shader Graph: a Unity-style node canvas that generates GLSL. Nodes cover the common
 /// building blocks (UV, Time, Value, Color, Texture, Noise, Fresnel, Multiply/Add/Lerp,
-/// a free-form Custom Function block) and feed one Output node. Save writes the generated
-/// fragment source plus a .shader asset that points at the engine's standard instanced
-/// vertex shader, so a graph shader drops onto any MeshComponent exactly like a text shader.
+/// Split/Combine channel nodes, a free-form Custom Function block) and feed one Output
+/// node. Save writes the generated fragment source plus a .shader asset that points at the
+/// engine's standard instanced vertex shader, so a graph shader drops onto any MeshComponent
+/// exactly like a text shader.
+///
+/// Canvas interaction: LMB selects, Ctrl+LMB toggles, dragging the title moves the
+/// selection, dragging from an output socket links it to an input (valid targets light up
+/// while dragging), dragging a link off an input detaches it for repurposing or removal,
+/// clicking a link deletes it, middle-drag pans and the mouse wheel zooms around the pointer.
 ///
 /// The graph is intentionally plain data (nodes, links, positions) — no reflection tricks —
 /// so the JSON next to the generated source is the editable, diffable source of truth.
@@ -22,7 +28,7 @@ public class ShaderGraphTab : IEditorTab {
     public bool isActive { get; set; } = true;
 
     public enum NodeKind {
-        Output, UV, Time, Value, Color, Texture, Noise, Fresnel, Multiply, Add, Lerp, Custom,
+        Output, UV, Time, Value, Color, Texture, Noise, Fresnel, Multiply, Add, Lerp, Split, Combine, Custom,
     }
 
     public sealed class Node {
@@ -56,6 +62,7 @@ public class ShaderGraphTab : IEditorTab {
     /// all of them, dragging a title bar moves all of them.
     private static readonly HashSet<int> _selectedNodes = new();
     private static Vector2 _pan;
+    private static float _zoom = 1f;
     private static bool _panning;
     private static bool _draggingNodes;
 
@@ -83,6 +90,9 @@ public class ShaderGraphTab : IEditorTab {
     private static Vector2 _createNodeAt;
     private static bool _createNodeAtMouse;
 
+    private const float ZoomMin = 0.35f;
+    private const float ZoomMax = 2.0f;
+
     private static Graph NewGraph () {
         Graph graph = new();
         Node output = new() { Id = 0, Kind = NodeKind.Output, Position = new Vector2(660, 220) };
@@ -104,12 +114,18 @@ public class ShaderGraphTab : IEditorTab {
 
     private void DrawToolbar () {
         if (ImGui.Button("New")) {
+            string before = SnapshotGraph();
             NewGraphInternal();
+            RecordGraphEdit("shadergraph:new", before);
         }
         ImGui.SameLine();
         ImGui.SetNextItemWidth(120f);
         string graphName = _graph.Name;
-        if (ImGui.InputText("Name", ref graphName, 96)) _graph.Name = graphName;
+        if (ImGui.InputText("Name", ref graphName, 96)) {
+            string before = SnapshotGraph();
+            _graph.Name = graphName;
+            RecordGraphEdit("shadergraph:name", before);
+        }
 
         ImGui.SameLine();
         ImGui.SetNextItemWidth(160f);
@@ -118,7 +134,11 @@ public class ShaderGraphTab : IEditorTab {
 
         ImGui.SameLine();
         bool lit = _graph.Lit;
-        if (ImGui.Checkbox("Lit", ref lit)) _graph.Lit = lit;
+        if (ImGui.Checkbox("Lit", ref lit)) {
+            string before = SnapshotGraph();
+            _graph.Lit = lit;
+            RecordGraphEdit("shadergraph:lit", before);
+        }
 
         ImGui.SameLine();
         if (ImGui.Button("Add node")) {
@@ -144,8 +164,14 @@ public class ShaderGraphTab : IEditorTab {
         if (ImGui.Button("Delete node") && _selectedNodes.Count > 0)
             DeleteSelectedNodes();
 
+        ImGui.SameLine();
+        if (ImGui.Button("50%")) _zoom = 0.5f;
+        ImGui.SameLine();
+        if (ImGui.Button("100%")) _zoom = 1f;
+        ImGui.SameLine();
+        if (ImGui.Button("200%")) _zoom = 2f;
+
         ImGui.TextDisabled(_status);
-        //ImGui.TextDisabled("Click a node to select it. Drag a node by its title bar. Drag from an output dot to an input dot to link. Right-click empty space to add a node. Middle-drag pans.");
     }
 
     private void DrawAddNodePopup () {
@@ -195,11 +221,14 @@ public class ShaderGraphTab : IEditorTab {
         NodeKind.Multiply => "Multiply",
         NodeKind.Add => "Add",
         NodeKind.Lerp => "Lerp",
+        NodeKind.Split => "Split (RGB)",
+        NodeKind.Combine => "Combine (RGB)",
         NodeKind.Custom => "Custom Function",
         _ => kind.ToString(),
     };
 
     private static void AddNode (NodeKind kind) {
+        string before = SnapshotGraph();
         Vector2 position;
         if (_createNodeAtMouse) {
             /// Created from the canvas context menu: appear where the user right-clicked.
@@ -212,18 +241,49 @@ public class ShaderGraphTab : IEditorTab {
         _graph.Nodes.Add(new Node { Id = _nextNodeId++, Kind = kind, Position = position });
         _selectedNodes.Clear();
         _selectedNodes.Add(_graph.Nodes[^1].Id);
+        RecordGraphEdit($"shadergraph:add:{_graph.Nodes[^1].Id}", before);
     }
 
     private void DeleteSelectedNodes () {
+        string before = SnapshotGraph();
         /// The Output node is the graph's root: keep it even when it is part of the selection.
         _graph.Nodes.RemoveAll(node => _selectedNodes.Contains(node.Id) && node.Kind != NodeKind.Output);
         HashSet<int> remaining = _graph.Nodes.Select(node => node.Id).ToHashSet();
         _selectedNodes.RemoveWhere(id => !remaining.Contains(id));
         _graph.Links.RemoveAll(link => !remaining.Contains(link.FromNode) || !remaining.Contains(link.ToNode));
         _status = "Deleted selected nodes.";
+        RecordGraphEdit("shadergraph:delete", before);
     }
 
     private static bool IsSelected (int id) => _selectedNodes.Contains(id);
+
+    /// <summary>
+    /// Undo/redo for graph edits snapshots the whole graph as JSON. Nodes, links and their
+    /// parameters are one compact serializable object, so one snapshot pair per gesture is
+    /// simpler and safer than a bespoke command for every mutation site (and no mutation can
+    /// be forgotten). <see cref="_editBefore"/> holds the state captured when a gesture starts.
+    /// </summary>
+    private static string _editBefore = "";
+
+    private static string SnapshotGraph () => JsonConvert.SerializeObject(_graph);
+
+    private static void RecordGraphEdit (string key, string before) {
+        string after = SnapshotGraph();
+        if (string.Equals(after, before, StringComparison.Ordinal)) return;
+        EditorHistory.Record(key, () => RestoreGraph(before), () => RestoreGraph(after));
+    }
+
+    private static void RestoreGraph (string json) {
+        Graph? graph = JsonConvert.DeserializeObject<Graph>(json);
+        if (graph is null) return;
+        _graph = graph;
+        HashSet<int> ids = graph.Nodes.Select(node => node.Id).ToHashSet();
+        _selectedNodes.RemoveWhere(id => !ids.Contains(id));
+        _nextNodeId = Math.Max(1, (graph.Nodes.Count == 0 ? 0 : graph.Nodes.Max(node => node.Id)) + 1);
+        _draggingNodes = false;
+        _draggingLink = false;
+        _status = "Graph restored.";
+    }
 
     private void DrawCanvas () {
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(0f, 0f));
@@ -245,47 +305,81 @@ public class ShaderGraphTab : IEditorTab {
         /// and the leftovers made clicks behave differently depending on what was on top.
         bool canvasHovered = ImGui.IsWindowHovered();
 
+        /// Wheel zoom, anchored on the graph point under the pointer so it stays put — the
+        /// Unity/Blender feel. (NoScrollWithMouse keeps the wheel free for this.)
+        if (canvasHovered && io.MouseWheel != 0f) {
+            float newZoom = Math.Clamp(_zoom*(io.MouseWheel > 0f ? 1.12f : 1f/1.12f), ZoomMin, ZoomMax);
+            if (newZoom != _zoom) {
+                Vector2 anchor = (mouse - canvasOrigin)/_zoom - _pan;
+                _zoom = newZoom;
+                _pan = (mouse - canvasOrigin)/_zoom - anchor;
+            }
+        }
+        float z = _zoom;
+
         /// Pan: middle-drag anywhere on the canvas.
         if (canvasHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Middle)) _panning = true;
         if (_panning) {
-            _pan += io.MouseDelta;
+            /// Pan in canvas units so the graph follows the cursor at any zoom: at 200% the
+            /// same pixel drag must travel half the canvas distance it does at 50%.
+            _pan += io.MouseDelta/z;
             if (!ImGui.IsMouseDown(ImGuiMouseButton.Middle)) _panning = false;
         }
+
+        /// Canvas-space -> screen. Everything below (layout, hit tests, paint) goes through
+        /// this one transform so zoomed nodes, sockets and links can never disagree.
+        Vector2 ToScreen (Vector2 canvasPoint) => canvasOrigin + (canvasPoint + _pan)*z;
 
         /// Node rectangles in paint order (last = topmost) and every port hit box, from the
         /// same layout the draw pass uses.
         List<(Rect Rect, int Id)> nodeRects = new(_graph.Nodes.Count);
         _portRects.Clear();
         foreach (Node node in _graph.Nodes) {
-            Vector2 min = canvasOrigin + node.Position + _pan;
-            nodeRects.Add((new Rect(min, min + NodeSize(node)), node.Id));
+            Vector2 min = ToScreen(node.Position);
+            nodeRects.Add((new Rect(min, min + NodeSize(node)*z), node.Id));
             int inputs = InputCount(node.Kind);
             for (int port = 0; port < inputs; port++) {
-                Vector2 center = min + new Vector2(0f, 34f + port*24f + 8f);
+                Vector2 center = min + new Vector2(0f, (StaticPortY(port))*z);
                 _portRects.Add((new Rect(center - new Vector2(7f, 7f), center + new Vector2(7f, 7f)), node.Id, port, false));
             }
-            if (HasOutput(node.Kind)) {
-                Vector2 center = min + new Vector2(NodeSize(node).X, 34f + 8f);
-                _portRects.Add((new Rect(center - new Vector2(7f, 7f), center + new Vector2(7f, 7f)), node.Id, 0, true));
+            for (int port = 0; port < OutputCount(node.Kind); port++) {
+                Vector2 center = min + new Vector2(NodeSize(node).X*z, StaticPortY(port)*z);
+                _portRects.Add((new Rect(center - new Vector2(7f, 7f), center + new Vector2(7f, 7f)), node.Id, port, true));
+            }
+        }
+
+        /// The socket under the pointer, used to highlight what is about to be grabbed or
+        /// dropped on.
+        (int node, int port, bool isOutput)? hoverPort = null;
+        foreach ((Rect rect, int hitNode, int hitPort, bool isOutput) in _portRects) {
+            if (rect.Contains(mouse)) {
+                hoverPort = (hitNode, hitPort, isOutput);
+                break;
             }
         }
 
         /// All interaction is resolved before the draw passes, so a dragged node and its links
         /// move in the same frame instead of the curves trailing one frame behind.
         if (canvasHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left)) {
-            (int node, int port, bool isOutput)? portHit = null;
-            foreach ((Rect rect, int hitNode, int hitPort, bool isOutput) in _portRects) {
-                if (rect.Contains(mouse)) {
-                    portHit = (hitNode, hitPort, isOutput);
-                    break;
+            if (hoverPort is { isOutput: false } inputHit) {
+                /// Pressing an input socket that already has a link picks that link up: drop
+                /// it on another socket to move it, release on empty space to delete it.
+                int linkIndex = _graph.Links.FindIndex(link => link.ToNode == inputHit.node && link.ToPort == inputHit.port);
+                if (0 <= linkIndex) {
+                    _editBefore = SnapshotGraph();
+                    Link existing = _graph.Links[linkIndex];
+                    _graph.Links.RemoveAt(linkIndex);
+                    _draggingLink = true;
+                    _dragFromNode = existing.FromNode;
+                    _dragFromPort = existing.FromPort;
+                    _status = "Link picked up — drop on an input socket, or release on empty space to delete it.";
                 }
-            }
-
-            if (portHit.HasValue && portHit.Value.isOutput) {
+            } else if (hoverPort is { } outputHit) {
                 /// Drag from an output dot to an input dot to link.
+                _editBefore = SnapshotGraph();
                 _draggingLink = true;
-                _dragFromNode = portHit.Value.node;
-                _dragFromPort = portHit.Value.port;
+                _dragFromNode = outputHit.node;
+                _dragFromPort = outputHit.port;
             } else {
                 int hit = TopmostNodeAt(nodeRects, mouse);
                 Node? hitInfo = _graph.Nodes.FirstOrDefault(node => node.Id == hit);
@@ -298,13 +392,23 @@ public class ShaderGraphTab : IEditorTab {
                         _selectedNodes.Clear();
                         _selectedNodes.Add(hit);
                     }
-                    if (portHit is null && IsSelected(hit)) _draggingNodes = true;
+                    if (IsSelected(hit)) {
+                        if (!_draggingNodes) _editBefore = SnapshotGraph();
+                        _draggingNodes = true;
+                    }
                 } else if (hitInfo is not null) {
                     /// Body widgets (sliders, colour pickers, text) own their own clicks.
                     if (!IsSelected(hit)) {
                         _selectedNodes.Clear();
                         _selectedNodes.Add(hit);
                     }
+                } else if (LinkAt(mouse, canvasOrigin) is { } linkHit) {
+                    /// A connection is itself clickable: click it to delete it. (Nodes take
+                    /// priority above, so a link passing under a node is safe to click on.)
+                    string before = SnapshotGraph();
+                    _graph.Links.RemoveAt(linkHit);
+                    _status = "Deleted link — drag from a node's output socket to make a new one.";
+                    RecordGraphEdit("shadergraph:unlink", before);
                 } else {
                     /// Empty canvas: rubber-band; a click without a drag clears the selection.
                     _marquee = true;
@@ -319,10 +423,11 @@ public class ShaderGraphTab : IEditorTab {
         /// Dragging moves every selected node by this frame's mouse delta.
         if (_draggingNodes) {
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left)) {
-                Vector2 delta = io.MouseDelta;
+                Vector2 delta = io.MouseDelta/z;
                 if (delta != Vector2.Zero) {
                     foreach (Node node in _graph.Nodes)
                         if (IsSelected(node.Id)) node.Position += delta;
+                    RecordGraphEdit("shadergraph:move", _editBefore);
                 }
             } else {
                 _draggingNodes = false;
@@ -349,39 +454,46 @@ public class ShaderGraphTab : IEditorTab {
 
         if (_draggingLink) {
             if (ImGui.IsMouseReleased(ImGuiMouseButton.Left)) {
+                bool connected = false;
                 foreach ((Rect rect, int node, int port, bool isOutput) in _portRects) {
                     if (isOutput || node == _dragFromNode || !rect.Contains(mouse)) continue;
                     _graph.Links.RemoveAll(link => link.ToNode == node && link.ToPort == port);
                     _graph.Links.Add(new Link { FromNode = _dragFromNode, FromPort = _dragFromPort, ToNode = node, ToPort = port });
+                    connected = true;
                     break;
                 }
+                _status = connected ? "Connected." : "Link removed.";
                 _draggingLink = false;
+                RecordGraphEdit("shadergraph:link", _editBefore);
             } else if (ImGui.IsKeyPressed(ImGuiKey.Escape)) {
                 _draggingLink = false;
+                _status = "Link cancelled.";
+                RecordGraphEdit("shadergraph:link", _editBefore);
             }
         }
 
-        DrawGrid(draw, canvasOrigin, canvasSize);
+        DrawGrid(draw, canvasOrigin, canvasSize, z);
 
         /// Background for each node, then widgets on top. Ports are collected first so a link
         /// can be drawn from any output to any input in one pass.
         foreach (Node node in _graph.Nodes) {
-            Vector2 nodeMin = canvasOrigin + node.Position + _pan;
-            Vector2 nodeSize = NodeSize(node);
+            Vector2 nodeMin = ToScreen(node.Position);
+            Vector2 nodeSize = NodeSize(node)*z;
             draw.AddRectFilled(nodeMin, nodeMin + nodeSize,
                 ImGui.GetColorU32(IsSelected(node.Id) ? ImGuiCol.FrameBgActive : ImGuiCol.FrameBg),
-                6f);
+                6f*z);
             if (IsSelected(node.Id))
-                draw.AddRect(nodeMin, nodeMin + nodeSize, ImGui.GetColorU32(EditorUIStyle.AccentColor), 6f, 0, 1.5f);
-            draw.AddRectFilled(nodeMin, nodeMin + new Vector2(nodeSize.X, 24f),
-                ImGui.GetColorU32(NodeTitleColor(node.Kind)), 6f, ImDrawFlags.RoundCornersTop);
-            draw.AddText(nodeMin + new Vector2(8f, 4f), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), node.Kind.ToString());
+                draw.AddRect(nodeMin, nodeMin + nodeSize, ImGui.GetColorU32(EditorUIStyle.AccentColor), 6f*z, 0, 1.5f);
+            draw.AddRectFilled(nodeMin, nodeMin + new Vector2(nodeSize.X, 24f*z),
+                ImGui.GetColorU32(NodeTitleColor(node.Kind)), 6f*z, ImDrawFlags.RoundCornersTop);
+            draw.AddText(ImGui.GetFont(), MathF.Max(8f, ImGui.GetFontSize()*z), nodeMin + new Vector2(8f*z, 4f*z),
+                ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), node.Kind.ToString());
         }
 
-        DrawLinks(draw, canvasOrigin);
+        DrawLinks(draw, canvasOrigin, nodeRects, hoverPort);
 
         foreach (Node node in _graph.Nodes)
-            DrawNode(node, canvasOrigin);
+            DrawNode(node, canvasOrigin, hoverPort);
 
         /// Pending connection follows the mouse; the offset matches where the output dot is
         /// drawn so the curve starts on the dot and stays attached while the node is dragged.
@@ -390,10 +502,12 @@ public class ShaderGraphTab : IEditorTab {
             if (dragFrom is null) {
                 _draggingLink = false;
             } else {
-                Vector2 from = canvasOrigin + dragFrom.Position + _pan
-                    + new Vector2(NodeSize(dragFrom).X, 34f + _dragFromPort*24f + 8f);
-                draw.AddBezierCubic(from, from + new Vector2(60f, 0f), mouse - new Vector2(60f, 0f), mouse,
-                    ImGui.GetColorU32(EditorUIStyle.AccentColor), 2.5f);
+                Vector2 from = OutputPortCenter(dragFrom, _dragFromPort, canvasOrigin);
+                uint wire = DropTargetAt(hoverPort, mouse) is not null
+                    ? ImGui.GetColorU32(new Vector4(0.45f, 0.90f, 0.52f, 1f))
+                    : ImGui.GetColorU32(EditorUIStyle.AccentColor);
+                draw.AddBezierCubic(from, from + new Vector2(60f*z, 0f), mouse - new Vector2(60f*z, 0f), mouse,
+                    wire, 2.5f);
             }
         }
 
@@ -422,7 +536,7 @@ public class ShaderGraphTab : IEditorTab {
                 _selectedNodes.Add(hit);
             } else {
                 _nodeSearch = string.Empty;
-                _createNodeAt = ImGui.GetMousePos() - canvasOrigin - _pan;
+                _createNodeAt = (ImGui.GetMousePos() - canvasOrigin)/z - _pan;
                 _createNodeAtMouse = true;
                 ImGui.OpenPopup("##GraphCanvasContext");
             }
@@ -436,6 +550,9 @@ public class ShaderGraphTab : IEditorTab {
 
         ImGui.EndChild();
     }
+
+    /// <summary>Y offset (canvas units) of a port row's centre inside a node.</summary>
+    private static float StaticPortY (int port) => 34f + port*24f + 8f;
 
     /// <summary>Index of the last-drawn (topmost) node containing the point, or -1.</summary>
     private static int TopmostNodeAt (List<(Rect Rect, int Id)> rects, Vector2 point) {
@@ -451,6 +568,7 @@ public class ShaderGraphTab : IEditorTab {
         NodeKind.Noise => new Vector4(0.42f, 0.40f, 0.75f, 1f),
         NodeKind.Custom => new Vector4(0.62f, 0.38f, 0.30f, 1f),
         NodeKind.Color => new Vector4(0.58f, 0.34f, 0.46f, 1f),
+        NodeKind.Split or NodeKind.Combine => new Vector4(0.48f, 0.45f, 0.28f, 1f),
         _ => new Vector4(0.32f, 0.38f, 0.45f, 1f),
     };
 
@@ -458,32 +576,50 @@ public class ShaderGraphTab : IEditorTab {
         NodeKind.Output => 2,
         NodeKind.Noise or NodeKind.Texture => 1,
         NodeKind.Fresnel => 0,
+        NodeKind.Split => 1,
+        NodeKind.Combine => 3,
         NodeKind.Multiply or NodeKind.Add or NodeKind.Custom => 2,
         NodeKind.Lerp => 3,
         _ => 0,
     };
 
+    /// <summary>
+    /// Output sockets: Split emits one per channel, the Output node is the graph root and
+    /// emits nothing, everything else one value.
+    /// </summary>
+    private static int OutputCount (NodeKind kind) => kind switch {
+        NodeKind.Output => 0,
+        NodeKind.Split => 3,
+        _ => 1,
+    };
+
+    private static bool HasOutput (NodeKind kind) => OutputCount(kind) > 0;
+
     private static string InputLabel (NodeKind kind, int port) => kind switch {
         NodeKind.Output => port == 0 ? "Color" : "Alpha",
-        NodeKind.Noise or NodeKind.Texture => "UV",
-        NodeKind.Multiply => port == 0 ? "A" : "B",
-        NodeKind.Add => port == 0 ? "A" : "B",
+        NodeKind.Noise or NodeKind.Texture or NodeKind.Split => "UV",
+        NodeKind.Multiply or NodeKind.Add or NodeKind.Custom => port == 0 ? "A" : "B",
         NodeKind.Lerp => port switch { 0 => "A", 1 => "B", _ => "T" },
-        NodeKind.Custom => port == 0 ? "A" : "B",
+        NodeKind.Combine => port switch { 0 => "R", 1 => "G", _ => "B" },
         _ => "In",
     };
 
-    private static bool HasOutput (NodeKind kind) => true;
+    private static string OutputLabel (NodeKind kind, int port) => kind switch {
+        NodeKind.Split => port switch { 0 => "R", 1 => "G", _ => "B" },
+        _ => "",
+    };
 
     private static Vector2 NodeSize (Node node) {
-        float height = 34f + InputCount(node.Kind)*24f + BodyHeight(node) + 12f;
+        int rows = Math.Max(InputCount(node.Kind), OutputCount(node.Kind));
+        float height = 34f + rows*24f + BodyHeight(node) + 12f;
         if (HasOutput(node.Kind)) height = MathF.Max(height, 34f + 24f + 12f);
         float width = node.Kind == NodeKind.Custom ? 220f : 170f;
         return new Vector2(width, height);
     }
 
     private static float BodyHeight (Node node) => node.Kind switch {
-        NodeKind.Value or NodeKind.Color or NodeKind.Custom or NodeKind.Fresnel or NodeKind.Lerp => 30f,
+        NodeKind.Custom => 64f,
+        NodeKind.Value or NodeKind.Color or NodeKind.Fresnel or NodeKind.Lerp => 30f,
         _ => 0f,
     };
 
@@ -495,94 +631,201 @@ public class ShaderGraphTab : IEditorTab {
     private static bool OnNodeBody (Node node, Vector2 point, Vector2 canvasOrigin) {
         float height = BodyHeight(node);
         if (height <= 0f) return false;
-        Vector2 min = canvasOrigin + node.Position + _pan
-            + new Vector2(8f, 34f + InputCount(node.Kind)*24f);
-        Vector2 max = min + new Vector2(NodeSize(node).X - 16f, height);
+        Vector2 min = canvasOrigin + (node.Position + _pan + new Vector2(8f, 34f + InputCount(node.Kind)*24f))*_zoom;
+        Vector2 max = min + new Vector2((NodeSize(node).X - 16f)*_zoom, height*_zoom);
         return new Rect(min - new Vector2(2f, 2f), max + new Vector2(2f, 2f)).Contains(point);
     }
 
-    private void DrawNode (Node node, Vector2 canvasOrigin) {
-        Vector2 nodeMin = canvasOrigin + node.Position + _pan;
-        Vector2 size = NodeSize(node);
+    private Vector2 InputPortCenter (Node node, int port, Vector2 canvasOrigin)
+        => canvasOrigin + (node.Position + _pan)*_zoom + new Vector2(0f, StaticPortY(port)*_zoom);
+
+    private Vector2 OutputPortCenter (Node node, int port, Vector2 canvasOrigin)
+        => canvasOrigin + (node.Position + _pan)*_zoom + new Vector2(NodeSize(node).X*_zoom, StaticPortY(port)*_zoom);
+
+    private void DrawNode (Node node, Vector2 canvasOrigin, (int node, int port, bool isOutput)? hoverPort) {
+        Vector2 nodeMin = canvasOrigin + (node.Position + _pan)*_zoom;
+        Vector2 size = NodeSize(node)*_zoom;
+        float z = _zoom;
+        float radius = MathF.Max(3.5f, 5f*z);
+        Vector2 mouse = ImGui.GetMousePos();
 
         ImDrawListPtr draw = ImGui.GetWindowDrawList();
         int inputs = InputCount(node.Kind);
         for (int port = 0; port < inputs; port++) {
-            Vector2 center = nodeMin + new Vector2(0f, 34f + port*24f + 8f);
-            draw.AddCircleFilled(center, 5f, ImGui.GetColorU32(ImGuiCol.ButtonActive));
+            Vector2 center = InputPortCenter(node, port, canvasOrigin);
+            bool hovered = hoverPort is { } h && h.node == node.Id && h.port == port && !h.isOutput
+                && (mouse - center).LengthSquared() <= 18f*18f;
+            bool validDrop = _draggingLink && node.Id != _dragFromNode;
+            draw.AddCircleFilled(center, radius, ImGui.GetColorU32(ImGuiCol.ButtonActive));
+            if (hovered)
+                draw.AddCircle(center, radius + 3.5f*z,
+                    ImGui.GetColorU32(validDrop ? new Vector4(0.35f, 0.95f, 0.45f, 1f) : EditorUIStyle.AccentColor), 0, 2f);
+            else if (validDrop)
+                draw.AddCircle(center, radius + 4f*z, ImGui.GetColorU32(new Vector4(0.45f, 0.90f, 0.52f, 0.45f)), 0, 1.4f);
             draw.AddText(center + new Vector2(10f, -ImGui.GetTextLineHeight()*0.5f),
                 ImGui.GetColorU32(ImGuiCol.Text), InputLabel(node.Kind, port));
         }
 
-        if (HasOutput(node.Kind)) {
-            Vector2 center = nodeMin + new Vector2(size.X, 34f + 8f);
-            draw.AddCircleFilled(center, 5f, ImGui.GetColorU32(new Vector4(0.45f, 0.85f, 0.55f, 1f)));
+        for (int port = 0; port < OutputCount(node.Kind); port++) {
+            Vector2 center = OutputPortCenter(node, port, canvasOrigin);
+            bool hovered = hoverPort is { } h && h.node == node.Id && h.port == port && h.isOutput
+                && (mouse - center).LengthSquared() <= 18f*18f;
+            draw.AddCircleFilled(center, radius,
+                ImGui.GetColorU32(new Vector4(0.45f, 0.85f, 0.55f, 1f)));
+            if (hovered)
+                draw.AddCircle(center, radius + 3.5f*z, ImGui.GetColorU32(EditorUIStyle.AccentColor), 0, 2f);
+            string label = OutputLabel(node.Kind, port);
+            if (label.Length > 0)
+                draw.AddText(center + new Vector2(-22f*z, -ImGui.GetTextLineHeight()*0.5f),
+                    ImGui.GetColorU32(ImGuiCol.Text), label);
         }
 
         /// Body widgets, positioned inside the node. They are real ImGui items so typing and
-        /// colour picking feel native.
-        float bodyTop = nodeMin.Y + 34f + inputs*24f;
-        float bodyLeft = nodeMin.X + 8f;
-        float bodyWidth = size.X - 16f;
+        /// colour picking feel native. At low zoom they are hidden: ImGui items cannot scale,
+        /// so they would spill out of their shrunken node.
+        if (z < 0.7f) return;
+        float bodyTop = nodeMin.Y + (34f + inputs*24f)*z;
+        float bodyLeft = nodeMin.X + 8f*z;
+        float bodyWidth = size.X - 16f*z;
         ImGui.PushID($"nodeBody{node.Id}");
+        /// Snapshot before the widgets run so any change below can record one undo step.
+        string bodyBefore = SnapshotGraph();
         switch (node.Kind) {
             case NodeKind.Value: {
                 ImGui.SetCursorScreenPos(new Vector2(bodyLeft, bodyTop));
                 ImGui.SetNextItemWidth(bodyWidth);
                 float value = node.Value;
-                if (ImGui.DragFloat("##value", ref value, 0.01f)) node.Value = value;
+                if (ImGui.DragFloat("##value", ref value, 0.01f)) {
+                    node.Value = value;
+                    RecordGraphEdit($"shadergraph:param:{node.Id}:value", bodyBefore);
+                }
                 break;
             }
             case NodeKind.Color: {
                 ImGui.SetCursorScreenPos(new Vector2(bodyLeft, bodyTop));
                 ImGui.SetNextItemWidth(bodyWidth);
                 Vector3 color = node.Color;
-                if (ImGui.ColorEdit3("##color", ref color)) node.Color = color;
+                if (ImGui.ColorEdit3("##color", ref color,
+                        ImGuiColorEditFlags.DisplayRGB | ImGuiColorEditFlags.Float)) {
+                    node.Color = color;
+                    RecordGraphEdit($"shadergraph:param:{node.Id}:color", bodyBefore);
+                }
                 break;
             }
             case NodeKind.Fresnel: {
                 ImGui.SetCursorScreenPos(new Vector2(bodyLeft, bodyTop));
                 ImGui.SetNextItemWidth(bodyWidth);
                 float power = node.Value2;
-                if (ImGui.DragFloat("##power", ref power, 0.05f, 0.25f, 16f)) node.Value2 = power;
+                if (ImGui.DragFloat("##power", ref power, 0.05f, 0.25f, 16f)) {
+                    node.Value2 = power;
+                    RecordGraphEdit($"shadergraph:param:{node.Id}:power", bodyBefore);
+                }
                 break;
             }
             case NodeKind.Lerp: {
                 ImGui.SetCursorScreenPos(new Vector2(bodyLeft, bodyTop));
                 ImGui.SetNextItemWidth(bodyWidth);
                 float blend = node.Value;
-                if (ImGui.DragFloat("##blend", ref blend, 0.01f, 0f, 1f)) node.Value = blend;
+                if (ImGui.DragFloat("##blend", ref blend, 0.01f, 0f, 1f)) {
+                    node.Value = blend;
+                    RecordGraphEdit($"shadergraph:param:{node.Id}:blend", bodyBefore);
+                }
                 break;
             }
             case NodeKind.Custom: {
                 ImGui.SetCursorScreenPos(new Vector2(bodyLeft, bodyTop));
                 string text = node.Text;
-                if (ImGui.InputTextMultiline("##body", ref text, 2048, new Vector2(bodyWidth, 64f)))
+                if (ImGui.InputTextMultiline("##body", ref text, 2048, new Vector2(bodyWidth, 64f))) {
                     node.Text = text;
+                    RecordGraphEdit($"shadergraph:param:{node.Id}:text", bodyBefore);
+                }
                 break;
             }
         }
         ImGui.PopID();
     }
 
-    private void DrawLinks (ImDrawListPtr draw, Vector2 canvasOrigin) {
+    private void DrawLinks (ImDrawListPtr draw, Vector2 canvasOrigin, List<(Rect Rect, int Id)> nodeRects,
+            (int node, int port, bool isOutput)? hoverPort) {
+        Vector2 mouse = ImGui.GetMousePos();
+        float z = _zoom;
+        bool canHover = !_draggingLink && ImGui.IsWindowHovered() && TopmostNodeAt(nodeRects, mouse) < 0;
         foreach (Link link in _graph.Links) {
             Node? from = _graph.Nodes.FirstOrDefault(node => node.Id == link.FromNode);
             Node? to = _graph.Nodes.FirstOrDefault(node => node.Id == link.ToNode);
             if (from is null || to is null) continue;
-            Vector2 start = canvasOrigin + from.Position + _pan
-                + new Vector2(NodeSize(from).X, 34f + link.FromPort*24f + 8f);
-            Vector2 end = canvasOrigin + to.Position + _pan + new Vector2(0f, 34f + link.ToPort*24f + 8f);
-            draw.AddBezierCubic(start, start + new Vector2(70f, 0f), end - new Vector2(70f, 0f), end,
-                ImGui.GetColorU32(new Vector4(0.65f, 0.70f, 0.78f, 0.9f)), 2.2f);
+            Vector2 start = OutputPortCenter(from, link.FromPort, canvasOrigin);
+            Vector2 end = InputPortCenter(to, link.ToPort, canvasOrigin);
+            Vector2 control = new(70f*z, 0f);
+            bool hovered = canHover && BezierHit(start, start + control, end - control, end, mouse, 7f);
+            if (hovered)
+                draw.AddBezierCubic(start, start + control, end - control, end,
+                    ImGui.GetColorU32(EditorUIStyle.AccentColor), 3.2f);
+            else
+                draw.AddBezierCubic(start, start + control, end - control, end,
+                    ImGui.GetColorU32(new Vector4(0.65f, 0.70f, 0.78f, 0.9f)), 2.2f);
         }
     }
 
-    private static void DrawGrid (ImDrawListPtr draw, Vector2 origin, Vector2 size) {
-        const float spacing = 40f;
+    /// <summary>Index of the link whose curve passes within a few pixels of the point.</summary>
+    private int? LinkAt (Vector2 point, Vector2 canvasOrigin) {
+        float z = _zoom;
+        for (int i = _graph.Links.Count - 1; 0 <= i; i--) {
+            Link link = _graph.Links[i];
+            Node? from = _graph.Nodes.FirstOrDefault(node => node.Id == link.FromNode);
+            Node? to = _graph.Nodes.FirstOrDefault(node => node.Id == link.ToNode);
+            if (from is null || to is null) continue;
+            Vector2 start = OutputPortCenter(from, link.FromPort, canvasOrigin);
+            Vector2 end = InputPortCenter(to, link.ToPort, canvasOrigin);
+            Vector2 control = new(70f*z, 0f);
+            if (BezierHit(start, start + control, end - control, end, point, 7f)) return i;
+        }
+        return null;
+    }
+
+    /// <summary>Distance from a point to a cubic bezier, sampled finely enough for a 7 px hit radius.</summary>
+    private static bool BezierHit (Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, Vector2 point, float radius) {
+        const int steps = 28;
+        Vector2 previous = p0;
+        for (int i = 1; i <= steps; i++) {
+            float t = i/(float)steps;
+            float u = 1f - t;
+            Vector2 current = u*u*u*p0 + 3f*u*u*t*p1 + 3f*u*t*t*p2 + t*t*t*p3;
+            float distance = SegmentDistance(previous, current, point);
+            if (distance <= radius) return true;
+            previous = current;
+        }
+        return false;
+    }
+
+    private static float SegmentDistance (Vector2 a, Vector2 b, Vector2 p) {
+        Vector2 ab = b - a;
+        float lengthSquared = ab.LengthSquared();
+        if (lengthSquared < 1e-6f) return (p - a).Length();
+        float t = Math.Clamp(Vector2.Dot(p - a, ab)/lengthSquared, 0f, 1f);
+        return (p - (a + ab*t)).Length();
+    }
+
+    /// <summary>The input socket a link being dragged would connect to right now, if any.</summary>
+    private (int node, int port, bool isOutput)? DropTargetAt (
+            (int node, int port, bool isOutput)? hoverPort, Vector2 mouse) {
+        if (hoverPort is not { } hit || hit.isOutput || hit.node == _dragFromNode) return null;
+        foreach ((Rect rect, int node, int port, bool isOutput) in _portRects) {
+            if (isOutput || node != hit.node || port != hit.port) continue;
+            if (rect.Contains(mouse)) return (node, port, false);
+        }
+        return null;
+    }
+
+    private static void DrawGrid (ImDrawListPtr draw, Vector2 origin, Vector2 size, float zoom) {
+        const float baseSpacing = 40f;
+        float spacing = baseSpacing*zoom;
+        if (spacing < 6f) spacing = baseSpacing;
         uint color = ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 0.045f));
-        float offsetX = _pan.X % spacing;
-        float offsetY = _pan.Y % spacing;
+        float offsetX = (_pan.X*zoom) % spacing;
+        float offsetY = (_pan.Y*zoom) % spacing;
+        if (offsetX < 0f) offsetX += spacing;
+        if (offsetY < 0f) offsetY += spacing;
         for (float x = offsetX; x < size.X; x += spacing)
             draw.AddLine(new Vector2(origin.X + x, origin.Y), new Vector2(origin.X + x, origin.Y + size.Y), color);
         for (float y = offsetY; y < size.Y; y += spacing)
@@ -594,6 +837,7 @@ public class ShaderGraphTab : IEditorTab {
         _nextNodeId = 2;
         _selectedNodes.Clear();
         _pan = Vector2.Zero;
+        _zoom = 1f;
         _status = "New graph.";
     }
 
@@ -637,6 +881,7 @@ public class ShaderGraphTab : IEditorTab {
     }
 
     private static void Load (string path) {
+        string before = SnapshotGraph();
         try {
             Graph graph = JsonConvert.DeserializeObject<Graph>(File.ReadAllText(path)) ?? NewGraph();
             if (graph.Nodes.Count == 0) graph = NewGraph();
@@ -645,6 +890,7 @@ public class ShaderGraphTab : IEditorTab {
             _selectedNodes.Clear();
             _openPath = path;
             _status = "Loaded " + Path.GetFileName(path);
+            RecordGraphEdit("shadergraph:load", before);
         } catch (Exception exception) {
             _status = "Open failed: " + exception.Message;
             Log.log(_status, LogType.error);
@@ -743,10 +989,20 @@ public class ShaderGraphTab : IEditorTab {
         return order;
     }
 
+    /// <summary>
+    /// The GLSL value arriving on a node input, or null when the socket is unconnected.
+    /// Split nodes read the link's source port: output 0/1/2 are the R/G/B channels.
+    /// </summary>
     private static string? InputSource (Graph graph, int nodeId, int port) {
         Link? link = graph.Links.LastOrDefault(link => link.ToNode == nodeId && link.ToPort == port);
         if (link is null) return null;
-        if (graph.Nodes.All(node => node.Id != link.FromNode)) return null;
+        Node? source = graph.Nodes.FirstOrDefault(node => node.Id == link.FromNode);
+        if (source is null) return null;
+        if (source.Kind == NodeKind.Split) {
+            int channel = Math.Clamp(link.FromPort, 0, 2);
+            char channelName = "xyz"[channel];
+            return $"vec3(n{source.Id}.{channelName})";
+        }
         return $"n{link.FromNode}";
     }
 
@@ -767,6 +1023,9 @@ public class ShaderGraphTab : IEditorTab {
             NodeKind.Add => $"{Input(0, "vec3(0.0)")} + {Input(1, "vec3(0.0)")}",
             NodeKind.Lerp => $"mix({Input(0, "vec3(0.0)")}, {Input(1, "vec3(1.0)")}, " +
                 $"{Input(2, $"vec3({node.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)})")}.x)",
+            /// Split's ports are read by InputSource; the node value itself is unused.
+            NodeKind.Split => "vec3(0.0)",
+            NodeKind.Combine => $"vec3({Input(0, "vec3(0.0)")}.x, {Input(1, "vec3(0.0)")}.x, {Input(2, "vec3(0.0)")}.x)",
             NodeKind.Custom => $"custom{node.Id}({Input(0, "vec3(0.0)")}, {Input(1, "vec3(1.0)")}, vUV, uTime)",
             NodeKind.Output => "vec3(0.0)",
             _ => "vec3(0.0)",

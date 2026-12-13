@@ -58,7 +58,7 @@ public static class AssetIcons {
             ".hdr" or ".hdrf" => new("hdr", "HD", HdrColor),
             ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tga" => new("texture", "T", TextureColor),
             ".json" => new("scene", "SC", SceneColor),
-            ".ttf" => new("font", "F", FontColor),
+            ".ttf" => new("font", "Aa", FontColor),
             ".wav" or ".mp3" => new("audio", "A", AudioColor),
             ".cs" => new("code", "C", CodeColor),
             _ => new("other", "?", OtherColor),
@@ -73,12 +73,112 @@ public static class AssetIcons {
         IconStyle style = Style(path);
         ImDrawListPtr draw = ImGui.GetWindowDrawList();
 
+        /// Fonts always draw the live "Aa" mark on a blank (transparent) background — a baked
+        /// chip image collapses every font to the same letter tile, while "Aa" conveys the type.
+        if (string.Equals(style.Kind, "font", StringComparison.Ordinal)) {
+            DrawFontMark(draw, min, max, path);
+            return;
+        }
+
         if (IconTexture(style.Kind) is { } texture && texture != 0) {
             draw.AddImage((nint)texture, min, max);
             return;
         }
 
         DrawProcedural(draw, min, max, style.Label, style.Color);
+    }
+
+    /// <summary>The font's own "Aa" on a blank (transparent) background, sized to fill the
+    /// icon rect. The atlas is baked once per font at a large size, so the mark is the real
+    /// typeface rendered by the same baker the text renderer uses — the old version scaled
+    /// the editor's 13 px UI font up to ~50 px, which is what made every preview blurry.
+    /// Fonts that fail to bake fall back to the UI font.</summary>
+    private static void DrawFontMark (ImDrawListPtr draw, Vector2 min, Vector2 max, string path) {
+        if (FontPreviewOf(path) is { } atlas) {
+            DrawFontAtlasMark(draw, min, max, atlas);
+            return;
+        }
+
+        const string mark = "Aa";
+        float size = MathF.Min(max.X - min.X, max.Y - min.Y);
+        float fontSize = MathF.Max(10f, size*0.92f);
+        float scale = fontSize/ImGui.GetFontSize();
+        Vector2 textSize = ImGui.CalcTextSize(mark)*scale;
+        float maxTextWidth = max.X - min.X;
+        if (0f < textSize.X && maxTextWidth < textSize.X) {
+            float fit = maxTextWidth/textSize.X;
+            fontSize *= fit;
+            textSize *= fit;
+        }
+        Vector2 textPos = new(
+            min.X + ((max.X - min.X) - textSize.X)*0.5f,
+            min.Y + ((max.Y - min.Y) - textSize.Y)*0.5f);
+        draw.AddText(ImGui.GetFont(), fontSize, textPos, ImGui.GetColorU32(FontColor), mark);
+    }
+
+    /// <summary>Baked preview atlases by font path. Baking is cached here rather than calling
+    /// Assets.LoadFont per icon per frame: that API is reference counted and would churn the
+    /// counter hundreds of times a second.</summary>
+    private static readonly Dictionary<string, Engine.Graphics.UI.FontAtlas?> fontPreviews = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Bake size for previews: large enough that a ~56 px icon is a downscale, never
+    /// an upscale. Each atlas is one 1024² RGBA texture.</summary>
+    private const float FontPreviewSize = 64f;
+
+    [SuppressMessage("Design", "CA1031", Justification = "A broken font file must fall back to the UI mark, never take the editor down.")]
+    private static Engine.Graphics.UI.FontAtlas? FontPreviewOf (string path) {
+        string key = Path.GetFullPath(path);
+        if (fontPreviews.TryGetValue(key, out Engine.Graphics.UI.FontAtlas? cached)) return cached;
+
+        Engine.Graphics.UI.FontAtlas? atlas = null;
+        try {
+            atlas = Assets.LoadFont(path, FontPreviewSize);
+        } catch (Exception exception) {
+            Log.log($"Font preview for '{path}' could not be baked: {exception.Message}", LogType.warning);
+        }
+        fontPreviews[key] = atlas;
+        return atlas;
+    }
+
+    /// <summary>Draws "Aa" from a baked atlas, laid out with the same pen maths the text
+    /// renderer uses and scaled/centred into the icon rect.</summary>
+    private static void DrawFontAtlasMark (ImDrawListPtr draw, Vector2 min, Vector2 max, Engine.Graphics.UI.FontAtlas atlas) {
+        if (!atlas.Chars.TryGetValue('A', out Engine.Graphics.UI.FontAtlas.CharInfo cap)
+            || !atlas.Chars.TryGetValue('a', out Engine.Graphics.UI.FontAtlas.CharInfo lower)) return;
+
+        /// Pen-relative boxes in baked pixels: x from the pen, y from the baseline (baked
+        /// yoff values are negative for glyphs above it).
+        float capX = cap.XOffset;
+        float lowerX = cap.XAdvance + lower.XOffset;
+        float x0 = MathF.Min(capX, lowerX);
+        float y0 = MathF.Min(cap.YOffset, lower.YOffset);
+        float x1 = MathF.Max(capX + cap.Width, lowerX + lower.Width);
+        float y1 = MathF.Max(cap.YOffset + cap.Height, lower.YOffset + lower.Height);
+        float bakedWidth = MathF.Max(1f, x1 - x0);
+        float bakedHeight = MathF.Max(1f, y1 - y0);
+
+        /// Downscale only: the baked glyphs are drawn at their native size when they fit and
+        /// shrunk when the cell is smaller, so the mark is sharp at every icon size.
+        float pad = 2f;
+        float scale = MathF.Min(
+            (max.X - min.X - pad*2f)/bakedWidth,
+            (max.Y - min.Y - pad*2f)/bakedHeight);
+        scale = MathF.Min(scale, 1f);
+
+        Vector2 origin = new(
+            min.X + ((max.X - min.X) - bakedWidth*scale)*0.5f,
+            min.Y + ((max.Y - min.Y) - bakedHeight*scale)*0.5f);
+        /// Doing the layout with the baked offsets, glyph quads sample the atlas top-left
+        /// down — the same orientation the atlas inspector draws it with.
+        uint color = ImGui.GetColorU32(FontColor);
+        foreach (var (info, penX) in new[] { (cap, capX), (lower, lowerX) }) {
+            if (info.Width <= 0 || info.Height <= 0) continue;
+            Vector2 glyphMin = new(
+                origin.X + (penX - x0)*scale,
+                origin.Y + (info.YOffset - y0)*scale);
+            Vector2 glyphMax = glyphMin + new Vector2(info.Width, info.Height)*scale;
+            draw.AddImage((nint)atlas.TextureId, glyphMin, glyphMax,
+                new Vector2(info.U0, info.V0), new Vector2(info.U1, info.V1), color);
+        }
     }
 
     private static void DrawProcedural (ImDrawListPtr draw, Vector2 min, Vector2 max, string label, Vector4 color) {
@@ -91,6 +191,14 @@ public static class AssetIcons {
 
         float fontSize = MathF.Max(9f, size*0.42f);
         Vector2 textSize = ImGui.CalcTextSize(label)* (fontSize/ImGui.GetFontSize());
+        /// Two-letter marks ("Aa" for fonts, "3D" for meshes) overflow a chip sized for
+        /// one glyph: shrink until the mark fits the inner panel.
+        float maxTextWidth = (max.X - min.X)*0.78f;
+        if (maxTextWidth < textSize.X && 0f < textSize.X) {
+            float fit = maxTextWidth/textSize.X;
+            fontSize *= fit;
+            textSize *= fit;
+        }
         Vector2 textPos = new(
             min.X + ((max.X - min.X) - textSize.X)*0.5f,
             min.Y + ((max.Y - min.Y) - textSize.Y)*0.5f);
